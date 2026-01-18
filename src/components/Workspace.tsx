@@ -6,6 +6,7 @@ import { AIAgent } from './AIAgent';
 import { Terminal } from './Terminal';
 import { Preview } from './Preview';
 import { StatusHUD } from './StatusHUD';
+import { useOS } from '../context/OsContext';
 import { 
   Play, Square, RotateCcw, Eye, Maximize2, Grid3x3, 
   Settings, Zap, Minimize2, Split, Layout, 
@@ -28,13 +29,23 @@ interface PanelLayout {
 type LayoutMode = 'default' | 'code' | 'terminal' | 'preview' | 'ai' | 'custom';
 
 export const Workspace = () => {
+  const { 
+    state, 
+    setSidebarCollapsed,
+    setTerminalCollapsed,
+    setRightPanelCollapsed
+  } = useOS();
+  
+  const {
+    sidebarCollapsed,
+    terminalCollapsed,
+    rightPanelCollapsed
+  } = state;
+
   const [showPreview, setShowPreview] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [activeTab, setActiveTab] = useState('editor');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [terminalCollapsed, setTerminalCollapsed] = useState(false);
-  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('default');
   const [isResizing, setIsResizing] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -183,7 +194,7 @@ export const Workspace = () => {
         
       case 'terminal':
         setPanelLayouts({
-          sidebar: { width: 0, isResizing: false },
+          sidebar: { width: 300, isResizing: false },
           terminal: { height: 500, isResizing: false },
           rightPanel: { width: 0, isResizing: false },
         });
@@ -194,7 +205,7 @@ export const Workspace = () => {
         
       case 'preview':
         setPanelLayouts({
-          sidebar: { width: 0, isResizing: false },
+          sidebar: { width: 300, isResizing: false },
           terminal: { height: 0, isResizing: false },
           rightPanel: { width: 800, isResizing: false },
         });
@@ -206,7 +217,7 @@ export const Workspace = () => {
         
       case 'ai':
         setPanelLayouts({
-          sidebar: { width: 0, isResizing: false },
+          sidebar: { width: 300, isResizing: false },
           terminal: { height: 0, isResizing: false },
           rightPanel: { width: 500, isResizing: false },
         });
@@ -480,29 +491,29 @@ export const Workspace = () => {
 
         {/* Main Workspace Area */}
         <div className="flex-1 flex overflow-hidden p-2 relative">
-          {/* Left Sidebar */}
+          {/* Left Sidebar - Always rendered but hidden when collapsed */}
+          <div
+            ref={sidebarRef}
+            className={`border border-red-900/20 rounded-xl overflow-hidden hover-lift transition-all duration-300 ${
+              sidebarCollapsed ? 'hidden' : 'block'
+            }`}
+            style={{ width: `${panelLayouts.sidebar.width}px` }}
+          >
+            <Panel 
+              title="FILE SYSTEM" 
+              className="h-full rounded-none"
+              onCollapse={() => setSidebarCollapsed(true)}
+            >
+              <FileExplorer />
+            </Panel>
+          </div>
+          
+          {/* Resize Handle for Sidebar - only show when sidebar is not collapsed */}
           {!sidebarCollapsed && (
-            <>
-              <div
-                ref={sidebarRef}
-                className="border border-red-900/20 rounded-xl overflow-hidden hover-lift transition-all duration-300"
-                style={{ width: `${panelLayouts.sidebar.width}px` }}
-              >
-                <Panel 
-                  title="FILE SYSTEM" 
-                  className="h-full rounded-none"
-                  onCollapse={() => setSidebarCollapsed(true)}
-                >
-                  <FileExplorer />
-                </Panel>
-              </div>
-              
-              {/* Resize Handle for Sidebar */}
-              <div
-                className="w-1 cursor-col-resize hover:bg-red-500/50 active:bg-red-500 transition-colors ml-1 mr-1 rounded"
-                onMouseDown={(e) => startResizing('sidebar', e)}
-              />
-            </>
+            <div
+              className="w-1 cursor-col-resize hover:bg-red-500/50 active:bg-red-500 transition-colors ml-1 mr-1 rounded"
+              onMouseDown={(e) => startResizing('sidebar', e)}
+            />
           )}
           
           {/* Collapsed Sidebar Button */}
@@ -540,32 +551,30 @@ export const Workspace = () => {
               </Panel>
             </div>
 
-            {/* Terminal */}
-            {!terminalCollapsed && (
-              <>
-                {/* Resize Handle for Terminal */}
-                <div
-                  className="h-1 cursor-row-resize hover:bg-red-500/50 active:bg-red-500 transition-colors my-1 rounded"
-                  onMouseDown={(e) => startResizing('terminal', e)}
-                />
-                
-                <div
-                  ref={terminalRef}
-                  className="border border-red-900/20 rounded-xl overflow-hidden hover-lift transition-all duration-300"
-                  style={{ height: `${panelLayouts.terminal.height}px` }}
+            {/* Terminal - Always rendered but height adjusted when collapsed */}
+            <div className={`${terminalCollapsed ? 'hidden' : 'block'}`}>
+              {/* Resize Handle for Terminal */}
+              <div
+                className="h-1 cursor-row-resize hover:bg-red-500/50 active:bg-red-500 transition-colors my-1 rounded"
+                onMouseDown={(e) => startResizing('terminal', e)}
+              />
+              
+              <div
+                ref={terminalRef}
+                className="border border-red-900/20 rounded-xl overflow-hidden hover-lift transition-all duration-300"
+                style={{ height: `${panelLayouts.terminal.height}px` }}
+              >
+                <Panel 
+                  title="TERMINAL" 
+                  className="h-full rounded-none"
+                  onCollapse={() => setTerminalCollapsed(true)}
+                  isActive={activeTab === 'terminal'}
+                  onClick={() => setActiveTab('terminal')}
                 >
-                  <Panel 
-                    title="TERMINAL" 
-                    className="h-full rounded-none"
-                    onCollapse={() => setTerminalCollapsed(true)}
-                    isActive={activeTab === 'terminal'}
-                    onClick={() => setActiveTab('terminal')}
-                  >
-                    <Terminal />
-                  </Panel>
-                </div>
-              </>
-            )}
+                  <Terminal />
+                </Panel>
+              </div>
+            </div>
             
             {/* Collapsed Terminal Button */}
             {terminalCollapsed && (
@@ -580,7 +589,7 @@ export const Workspace = () => {
             )}
           </div>
 
-          {/* Right Panel */}
+          {/* Right Panel - Always rendered but hidden when collapsed */}
           {!rightPanelCollapsed && (
             <>
               {/* Resize Handle for Right Panel */}

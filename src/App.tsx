@@ -1,6 +1,7 @@
 import { OSProvider, useOS } from './context/OSContext';
 import { SplashScreen } from './components/SplashScreen';
 import { Workspace } from './components/Workspace';
+// import { useOS } from './context/OSContext';
 
 function OSContent() {
   const { state } = useOS();

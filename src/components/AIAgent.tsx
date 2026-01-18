@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { useOS } from '../context/OSContext';
+import { useOS } from '../context/OsContext';
 import { 
   Send, Zap, Bug, Info, RefreshCw, Sparkles, 
   Code, Terminal, FileCode, Cpu, Brain, Wrench,

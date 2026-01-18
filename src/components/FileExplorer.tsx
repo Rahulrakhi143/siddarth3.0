@@ -1,299 +1,322 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useOS } from '../context/OSContext';
+import { createPortal } from 'react-dom';
+import { useOS } from '../context/OsContext';
 import { 
   FolderIcon, FileIcon, ChevronRight, ChevronDown, 
   Plus, FolderPlus, Trash2, Edit3, Copy, Download, 
-  RefreshCw, Search, Star, Home, Terminal, X, 
+  RefreshCw, Terminal, X, 
   FileText, Image, Code, Database, Music, Video,
-  Globe, Settings, Package, Type, Binary, Save,
-  RotateCcw, Eye, EyeOff, Lock, Unlock, Upload,
-  ExternalLink, Heart, Pin, History, Filter,
-  Grid3x3, List, MoreVertical, Clock, Info,
+  Globe, Settings, Type, Binary, Lock, Unlock, Upload,
+  Heart, Pin, History, Filter,
+  Grid3x3, List, MoreVertical,
   ArrowUpRight, FolderOpen, Maximize2, Minimize2,
   FolderTree, FolderInput, FilePlus, FolderPlus as FolderPlusIcon,
-  Tag, Bookmark, Users, Share2, Zap, Cpu
+  Tag, Bookmark, Users, Share2, Zap, Cpu,
+  Folder, FolderClosed, ExternalLink, HardDrive,
+  Star, GitBranch, Eye, EyeOff, LayoutGrid,
+  Calendar, FileCode, FileArchive, FileImage,
+  Home, Menu, ChevronLeft, ChevronUp,
+  Settings as SettingsIcon, Grid, Columns,
+  PanelLeft, PanelRight, Minus, Maximize,
+  UploadCloud, Server, Database as DatabaseIcon,
+  Network, Cpu as CpuIcon, MemoryStick, HardDrive as HardDriveIcon,
+  Shield, Key, User, Users as UsersIcon,
+  Bell, HelpCircle, LogOut, Power,
+  Menu as MenuIcon, MoreHorizontal, Link,
+  FolderGit2, GitFork, GitCommit, GitPullRequest,
+  Package, TerminalSquare, Command, Activity,
+  BarChart3, PieChart, LineChart, TrendingUp,
+  Smartphone, Tablet, Monitor, Laptop,
+  Wifi, Bluetooth, Radio, Satellite,
+  Camera, Mic, Headphones, Speaker,
+  Gamepad2, Joystick, Dice5, Trophy,
+  Palette, Brush, PenTool, Ruler,
+  Calculator, CalendarDays, Clock as ClockIcon,
+  Mail, MessageSquare, Phone, Video as VideoIcon,
+  CreditCard, DollarSign, ShoppingCart, Store,
+  Plane, Car, Bike, Train,
+  CloudRain, Sun, Moon,
+  Music2, RadioTower, Tv, Film,
+  BookOpen, Book, Newspaper, FileCheck,
+  ShieldCheck, AlertCircle, CheckCircle, XCircle,
+  TrendingDown, Zap as ZapIcon, Target, Crosshair,
+  Save
 } from 'lucide-react';
 
+// Helper function to format file sizes
+const formatFileSize = (bytes: number): string => {
+  if (bytes === 0) return '0 Bytes';
+  
+  const k = 1024;
+  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+};
+
+// Define types
+type FileType = 'file' | 'directory';
+type SortBy = 'name' | 'type' | 'modified' | 'size';
+type SortOrder = 'asc' | 'desc';
+type FilterType = 'all' | 'files' | 'folders';
+type ViewMode = 'list' | 'grid';
+
+interface FileNode {
+  id: string;
+  name: string;
+  type: FileType;
+  parentId: string | null;
+  path: string;
+  modified: string;
+  size?: number;
+  children?: FileNode[];
+  isLoaded?: boolean;
+  content?: string;
+  mimeType?: string;
+  handle?: any; // FileSystem handle
+}
+
+interface ToastProps {
+  message: string;
+  type: 'success' | 'error' | 'info' | 'warning';
+}
+
+// Storage keys for persistence
+const STORAGE_KEYS = {
+  FILE_SYSTEM: 'henu-os:fileSystem',
+  ACTIVE_FILE: 'henu-os:activeFile',
+  CURRENT_PATH: 'henu-os:currentPath',
+  EXPANDED: 'henu-os:expanded',
+  SELECTED_NODE: 'henu-os:selectedNode',
+  VIEW_MODE: 'henu-os:viewMode',
+  SHOW_HIDDEN: 'henu-os:showHidden',
+  FILTER_TYPE: 'henu-os:filterType',
+  SORT_BY: 'henu-os:sortBy',
+  SORT_ORDER: 'henu-os:sortOrder',
+  SIDEBAR_COLLAPSED: 'henu-os:sidebarCollapsed',
+  SHOW_INFO_PANEL: 'henu-os:showInfoPanel'
+};
+
 export const FileExplorer = () => {
+  // Use OS context for state management
   const { 
     state, 
-    setActiveFile, 
-    createFile, 
-    createDirectory,
-    deleteNode,
-    updateFileContent,
-    getNodeByPath,
+    setActiveFile,
+    setSelectedNodeId,
+    setMultiSelect,
+    setExpanded,
     setCurrentPath,
-    updateFileSystem,
-    updateNode,
-    moveNode,
-    findNodeById: findNodeByIdContext,
-    getParentNode: getParentNodeContext,
-    listDirectory,
-    getCurrentDirectory
+    setRootDirectoryHandle,
+    setDirectoryHandles,
+    setFileHandles,
+    setFileSystem,
+    openFileInEditor,
+    findNodeById,
+    updateFileContent,
+    showToast
   } = useOS();
   
-  const [expanded, setExpanded] = useState<Set<string>>(new Set(['1', '2']));
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  // Get state from context
+  const fileSystem = state.fileSystem;
+  const activeFile = state.activeFile;
+  const currentPath = state.currentPath;
+  const expanded = state.expanded;
+  const selectedNodeId = state.selectedNodeId;
+  const multiSelect = state.multiSelect;
+  const rootDirectoryHandle = state.rootDirectoryHandle;
+  const directoryHandles = state.directoryHandles;
+  const fileHandles = state.fileHandles;
+  
+  // Local state only for UI
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [contextMenuPos, setContextMenuPos] = useState({ x: 0, y: 0 });
   const [contextNodeId, setContextNodeId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'grid' | 'compact'>('list');
-  const [sortBy, setSortBy] = useState<'name' | 'type' | 'modified' | 'size' | 'favorite'>('name');
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+  
+  const [sortBy, setSortBy] = useState<SortBy>(() => {
+    return (localStorage.getItem(STORAGE_KEYS.SORT_BY) as SortBy) || 'name';
+  });
+  
+  const [sortOrder, setSortOrder] = useState<SortOrder>(() => {
+    return (localStorage.getItem(STORAGE_KEYS.SORT_ORDER) as SortOrder) || 'asc';
+  });
+  
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
-  const [showHidden, setShowHidden] = useState(false);
-  const [showInfoPanel, setShowInfoPanel] = useState(false);
+  const [showHidden, setShowHidden] = useState<boolean>(() => {
+    return localStorage.getItem(STORAGE_KEYS.SHOW_HIDDEN) === 'true';
+  });
+  
+  const [showInfoPanel, setShowInfoPanel] = useState<boolean>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.SHOW_INFO_PANEL);
+    return saved ? saved === 'true' : true;
+  });
+  
   const [dragOverNode, setDragOverNode] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const [showQuickActions, setShowQuickActions] = useState(false);
-  const [filterType, setFilterType] = useState<'all' | 'files' | 'folders'>('all');
-  const [showTags, setShowTags] = useState(false);
-  const [currentTag, setCurrentTag] = useState<string | null>(null);
-  const [showUploadDialog, setShowUploadDialog] = useState(false);
-  const [multiSelect, setMultiSelect] = useState<Set<string>>(new Set());
-  const [clipboard, setClipboard] = useState<{type: 'cut' | 'copy', node: any} | null>(null);
-  const [breadcrumb, setBreadcrumb] = useState<string[]>([]);
   
+  const [filterType, setFilterType] = useState<FilterType>(() => {
+    return (localStorage.getItem(STORAGE_KEYS.FILTER_TYPE) as FilterType) || 'all';
+  });
+  
+  const [clipboard, setClipboard] = useState<{type: 'cut' | 'copy', node: FileNode} | null>(null);
+  const [breadcrumb, setBreadcrumb] = useState<string[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    return (localStorage.getItem(STORAGE_KEYS.VIEW_MODE) as ViewMode) || 'list';
+  });
+  
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    return localStorage.getItem(STORAGE_KEYS.SIDEBAR_COLLAPSED) === 'true';
+  });
+  
+  const [showQuickActions, setShowQuickActions] = useState(false);
+  const [recentFolders, setRecentFolders] = useState<any[]>(() => {
+    try {
+      const saved = localStorage.getItem('henu-os:recentFolders');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragCounter = useRef(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  // Save state to localStorage whenever it changes
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.FILE_SYSTEM, JSON.stringify(fileSystem));
+  }, [fileSystem]);
+
+  useEffect(() => {
+    if (activeFile) {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_FILE, JSON.stringify(activeFile));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_FILE);
+    }
+  }, [activeFile]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.CURRENT_PATH, currentPath);
+  }, [currentPath]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.EXPANDED, JSON.stringify([...expanded]));
+  }, [expanded]);
+
+  useEffect(() => {
+    if (selectedNodeId) {
+      localStorage.setItem(STORAGE_KEYS.SELECTED_NODE, selectedNodeId);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.SELECTED_NODE);
+    }
+  }, [selectedNodeId]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.VIEW_MODE, viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.SHOW_HIDDEN, showHidden.toString());
+  }, [showHidden]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.FILTER_TYPE, filterType);
+  }, [filterType]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.SORT_BY, sortBy);
+  }, [sortBy]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.SORT_ORDER, sortOrder);
+  }, [sortOrder]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, sidebarCollapsed.toString());
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.SHOW_INFO_PANEL, showInfoPanel.toString());
+  }, [showInfoPanel]);
 
   // Update breadcrumb when current path changes
   useEffect(() => {
-    if (state.currentPath) {
-      const parts = state.currentPath.split('/').filter(p => p);
+    if (currentPath) {
+      const parts = currentPath.split('/').filter(p => p);
       setBreadcrumb(parts);
-      
-      // Auto-expand to current path
-      let currentPath = '';
-      const newExpanded = new Set(expanded);
-      
-      for (const part of parts) {
-        currentPath = currentPath ? `${currentPath}/${part}` : `/${part}`;
-        const node = getNodeByPath(currentPath);
-        if (node) {
-          newExpanded.add(node.id);
-        }
-      }
-      
-      setExpanded(newExpanded);
     }
-  }, [state.currentPath]);
+  }, [currentPath]);
 
-  // Update expanded when file system changes
+  // Initialize - Show folder picker on first load if no saved state
   useEffect(() => {
-    const paths = state.currentPath.split('/').filter(p => p);
-    let currentPath = '';
-    const newExpanded = new Set(expanded);
-    
-    paths.forEach(part => {
-      currentPath = currentPath ? `${currentPath}/${part}` : `/${part}`;
-      const node = getNodeByPath(currentPath);
-      if (node) {
-        newExpanded.add(node.id);
+    if (!rootDirectoryHandle && fileSystem.length === 0) {
+      // Check if we have recent folders
+      if (recentFolders.length > 0) {
+        // Try to restore the most recent folder
+        const recentFolder = recentFolders[0];
+        console.log('Attempting to restore recent folder:', recentFolder);
       }
-    });
-    
-    setExpanded(newExpanded);
-  }, [state.currentPath]);
-
-  // Update selected node when active file changes
-  useEffect(() => {
-    if (state.activeFile) {
-      setSelectedNodeId(state.activeFile.id);
-      // Auto-expand parent directories
-      const expandParents = (nodeId: string) => {
-        const node = findNodeById(nodeId);
-        if (node && node.parentId) {
-          setExpanded(prev => new Set([...prev, node.parentId!]));
-          expandParents(node.parentId);
-        }
-      };
-      expandParents(state.activeFile.id);
     }
-  }, [state.activeFile]);
+  }, []);
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't trigger if user is typing in input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-        return;
-      }
+  // Helper function to get folder size recursively
+  const getFolderSize = useCallback((node: FileNode): number => {
+    if (node.type === 'file') {
+      return node.size || 0;
+    }
+    
+    let totalSize = 0;
+    if (node.children && node.children.length > 0) {
+      node.children.forEach((child: FileNode) => {
+        totalSize += getFolderSize(child);
+      });
+    }
+    return totalSize;
+  }, []);
 
-      const ctrlKey = e.ctrlKey || e.metaKey;
-      
-      if (ctrlKey) {
-        switch(e.key.toLowerCase()) {
-          case 'n':
-            e.preventDefault();
-            handleNewFile();
-            break;
-          case 'd':
-            e.preventDefault();
-            if (selectedNodeId) {
-              const node = findNodeById(selectedNodeId);
-              if (node) handleDelete(node.id);
-            }
-            break;
-          case 'r':
-            e.preventDefault();
-            if (selectedNodeId) {
-              const node = findNodeById(selectedNodeId);
-              if (node) startRename(node);
-            }
-            break;
-          case 'f':
-            e.preventDefault();
-            const searchInput = document.querySelector('input[placeholder="Search files..."]') as HTMLInputElement;
-            searchInput?.focus();
-            break;
-          case 'c':
-            e.preventDefault();
-            if (selectedNodeId) {
-              const node = findNodeById(selectedNodeId);
-              if (node) handleCopyNode(node);
-            }
-            break;
-          case 'x':
-            e.preventDefault();
-            if (selectedNodeId) {
-              const node = findNodeById(selectedNodeId);
-              if (node) handleCutNode(node);
-            }
-            break;
-          case 'v':
-            e.preventDefault();
-            if (clipboard && selectedNodeId) {
-              handlePasteNode();
-            }
-            break;
-          case 'a':
-            e.preventDefault();
-            // Select all visible items
-            const visibleNodes = getAllVisibleNodes();
-            setMultiSelect(new Set(visibleNodes.map(n => n.id)));
-            break;
-          case 's':
-            e.preventDefault();
-            setShowInfoPanel(!showInfoPanel);
-            break;
-        }
-      }
+  // Calculate total file count and size
+  const getStats = useCallback((): { fileCount: number; folderCount: number; totalSize: number } => {
+    let fileCount = 0;
+    let folderCount = 0;
+    let totalSize = 0;
 
-      // Escape key
-      if (e.key === 'Escape') {
-        setShowContextMenu(false);
-        setEditingNodeId(null);
-        setMultiSelect(new Set());
-      }
-
-      // Enter key for rename
-      if (e.key === 'Enter' && editingNodeId) {
-        handleRename(editingNodeId);
-      }
-
-      // Arrow keys for navigation
-      if (!editingNodeId) {
-        const visibleNodes = getAllVisibleNodes();
-        const currentIndex = visibleNodes.findIndex(n => n.id === selectedNodeId);
+    const traverse = (nodes: FileNode[]) => {
+      nodes.forEach(node => {
+        if (node.name.startsWith('.') && !showHidden) return;
         
-        switch(e.key) {
-          case 'ArrowUp':
-            e.preventDefault();
-            if (currentIndex > 0) {
-              const prevNode = visibleNodes[currentIndex - 1];
-              handleFileClick(prevNode);
-            }
-            break;
-          case 'ArrowDown':
-            e.preventDefault();
-            if (currentIndex < visibleNodes.length - 1) {
-              const nextNode = visibleNodes[currentIndex + 1];
-              handleFileClick(nextNode);
-            }
-            break;
-          case 'ArrowRight':
-            e.preventDefault();
-            if (selectedNodeId) {
-              const node = findNodeById(selectedNodeId);
-              if (node && node.type === 'directory') {
-                toggleExpand(node.id);
-              }
-            }
-            break;
-          case 'ArrowLeft':
-            e.preventDefault();
-            if (selectedNodeId) {
-              const node = findNodeById(selectedNodeId);
-              if (node && node.type === 'directory' && expanded.has(node.id)) {
-                toggleExpand(node.id);
-              } else if (node?.parentId) {
-                const parent = findNodeById(node.parentId);
-                if (parent) handleFileClick(parent);
-              }
-            }
-            break;
+        if (node.type === 'file') {
+          fileCount++;
+          totalSize += node.size || 0;
+        } else {
+          folderCount++;
+          totalSize += getFolderSize(node);
         }
-      }
+        
+        if (node.children && node.children.length > 0) {
+          traverse(node.children);
+        }
+      });
     };
-    
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [selectedNodeId, editingNodeId, clipboard, expanded]);
 
-  // Drag and drop handlers
-  const handleDragStart = (e: React.DragEvent, node: any) => {
-    e.dataTransfer.setData('text/plain', node.id);
-    e.dataTransfer.effectAllowed = 'move';
-    setDraggingNodeId(node.id);
-    e.currentTarget.classList.add('opacity-50');
-  };
+    traverse(fileSystem);
+    return { fileCount, folderCount, totalSize };
+  }, [fileSystem, showHidden, getFolderSize]);
 
-  const handleDragOver = (e: React.DragEvent, node: any) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (node.type === 'directory' && node.id !== draggingNodeId) {
-      setDragOverNode(node.id);
-      e.currentTarget.classList.add('bg-blue-900/30');
-    }
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.currentTarget.classList.remove('bg-blue-900/30');
-    setDragOverNode(null);
-  };
-
-  const handleDrop = (e: React.DragEvent, targetNode: any) => {
-    e.preventDefault();
-    e.currentTarget.classList.remove('bg-blue-900/30');
-    
-    if (draggingNodeId && targetNode.type === 'directory' && targetNode.id !== draggingNodeId) {
-      const draggedNode = findNodeById(draggingNodeId);
-      if (draggedNode) {
-        // Move node to target directory
-        moveNode(draggedNode.id, targetNode.id);
-        showToast(`Moved "${draggedNode.name}" to "${targetNode.name}"`, 'success');
+  const toggleExpand = useCallback((id: string) => {
+    setExpanded(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
       }
-    }
-    
-    setDraggingNodeId(null);
-    setDragOverNode(null);
-  };
+      return next;
+    });
+  }, [setExpanded]);
 
-  const findNodeById = useCallback((id: string): any => {
-    return findNodeByIdContext(id);
-  }, [findNodeByIdContext]);
-
-  const getParentNode = (id: string): any => {
-    return getParentNodeContext(id);
-  };
-
-  const getFileIcon = (filename: string) => {
+  const getFileIcon = useCallback((filename: string) => {
     const ext = filename.split('.').pop()?.toLowerCase();
     
     switch(ext) {
@@ -355,340 +378,10 @@ export const FileExplorer = () => {
       default:
         return <FileIcon size={14} className="text-blue-400" />;
     }
-  };
+  }, []);
 
-  const toggleExpand = (id: string) => {
-    setExpanded(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const getAllVisibleNodes = (): any[] => {
-    const result: any[] = [];
-    
-    const traverse = (nodes: any[], depth: number = 0) => {
-      nodes.forEach(node => {
-        if (node.name.startsWith('.') && !showHidden) return;
-        
-        if (filterType === 'files' && node.type !== 'file') return;
-        if (filterType === 'folders' && node.type !== 'directory') return;
-        
-        if (currentTag && !node.tags?.includes(currentTag)) return;
-        
-        result.push(node);
-        
-        if (node.type === 'directory' && expanded.has(node.id) && node.children) {
-          traverse(node.children, depth + 1);
-        }
-      });
-    };
-    
-    traverse(state.fileSystem);
-    return result;
-  };
-
-  const handleFileClick = (node: any, e?: React.MouseEvent) => {
-    const isMultiSelect = e?.ctrlKey || e?.metaKey;
-    const isRangeSelect = e?.shiftKey;
-    
-    if (isMultiSelect) {
-      setMultiSelect(prev => {
-        const next = new Set(prev);
-        if (next.has(node.id)) {
-          next.delete(node.id);
-        } else {
-          next.add(node.id);
-        }
-        return next;
-      });
-      setSelectedNodeId(node.id);
-    } else if (isRangeSelect && selectedNodeId) {
-      const visibleNodes = getAllVisibleNodes();
-      const startIndex = visibleNodes.findIndex(n => n.id === selectedNodeId);
-      const endIndex = visibleNodes.findIndex(n => n.id === node.id);
-      
-      if (startIndex !== -1 && endIndex !== -1) {
-        const start = Math.min(startIndex, endIndex);
-        const end = Math.max(startIndex, endIndex);
-        const rangeIds = visibleNodes.slice(start, end + 1).map(n => n.id);
-        setMultiSelect(new Set(rangeIds));
-      }
-    } else {
-      setMultiSelect(new Set([node.id]));
-      setSelectedNodeId(node.id);
-    }
-    
-    if (node.type === 'file') {
-      setActiveFile(node);
-    } else if (!isMultiSelect && !isRangeSelect) {
-      toggleExpand(node.id);
-      // Set current path to clicked directory
-      const path = getNodePath(node);
-      if (path) {
-        setCurrentPath(path);
-      }
-    }
-  };
-
-  const getNodePath = (node: any): string => {
-    if (node.path) return node.path;
-    
-    const getPath = (n: any, path: string[] = []): string[] => {
-      if (!n.parentId) {
-        if (n.id === 'root') return ['', ...path];
-        return [n.name, ...path];
-      }
-      const parent = findNodeById(n.parentId);
-      if (parent) {
-        return getPath(parent, [n.name, ...path]);
-      }
-      return [n.name, ...path];
-    };
-    
-    const pathParts = getPath(node);
-    return pathParts.join('/') || '/';
-  };
-
-  const handleNewFile = async (parentId?: string) => {
-    const targetParentId = parentId || (selectedNodeId && findNodeById(selectedNodeId)?.type === 'directory' ? selectedNodeId : '2');
-    const name = `newfile_${Date.now()}.txt`;
-    const content = `// New file created at ${new Date().toLocaleString()}\n// Edit this file to get started`;
-    
-    createFile(name, content, targetParentId);
-    
-    // Auto-rename after creation
-    setTimeout(() => {
-      const newFile = state.fileSystem
-        .flatMap(n => [n, ...(n.children || [])])
-        .find(f => f.name === name && f.parentId === targetParentId);
-      if (newFile) {
-        startRename(newFile);
-      }
-    }, 100);
-    
-    showToast(`Created file: ${name}`, 'success');
-  };
-
-  const handleNewFolder = async (parentId?: string) => {
-    const targetParentId = parentId || (selectedNodeId && findNodeById(selectedNodeId)?.type === 'directory' ? selectedNodeId : '2');
-    const name = `New Folder ${Date.now()}`;
-    
-    createDirectory(name, targetParentId);
-    
-    // Auto-rename after creation
-    setTimeout(() => {
-      const newFolder = state.fileSystem
-        .flatMap(n => [n, ...(n.children || [])])
-        .find(f => f.name === name && f.parentId === targetParentId);
-      if (newFolder) {
-        startRename(newFolder);
-      }
-    }, 100);
-    
-    showToast(`Created folder: ${name}`, 'success');
-  };
-
-  const startRename = (node: any) => {
-    setEditingNodeId(node.id);
-    setEditingName(node.name);
-  };
-
-  const handleRename = (nodeId: string) => {
-    if (!editingName.trim()) {
-      setEditingNodeId(null);
-      return;
-    }
-    
-    const node = findNodeById(nodeId);
-    if (!node) return;
-    
-    const parent = getParentNode(nodeId);
-    if (parent?.children?.some(child => child.name === editingName && child.id !== nodeId)) {
-      showToast(`"${editingName}" already exists in this directory!`, 'error');
-      return;
-    }
-    
-    updateNode(nodeId, { name: editingName });
-    
-    if (state.activeFile?.id === nodeId) {
-      setActiveFile({ ...state.activeFile, name: editingName });
-    }
-    
-    setEditingNodeId(null);
-    showToast(`Renamed to: ${editingName}`, 'success');
-  };
-
-  const handleDelete = (id: string) => {
-    const node = findNodeById(id);
-    if (!node) return;
-    
-    if (node.type === 'directory' && node.children && node.children.length > 0) {
-      if (!confirm(`This folder contains ${node.children.length} items. Delete them all?`)) {
-        return;
-      }
-    }
-    
-    deleteNode(id);
-    
-    if (selectedNodeId === id) {
-      setSelectedNodeId(null);
-      if (state.activeFile?.id === id) {
-        setActiveFile(null);
-      }
-    }
-    
-    // Remove from multi-select
-    setMultiSelect(prev => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-    
-    showToast(`Deleted: ${node.name}`, 'success');
-  };
-
-  const handleDownload = (node: any) => {
-    if (node.type === 'file' && node.content) {
-      const blob = new Blob([node.content], { type: 'text/plain' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = node.name;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      
-      showToast(`Downloaded: ${node.name}`, 'success');
-    }
-  };
-
-  const handleCopyPath = (node: any) => {
-    const path = getNodePath(node);
-    navigator.clipboard.writeText(path);
-    showToast(`Copied path: ${path}`, 'success');
-  };
-
-  const handleOpenInTerminal = (node: any) => {
-    if (node.type === 'directory') {
-      const path = getNodePath(node);
-      setCurrentPath(path);
-      showToast(`Terminal path set to: ${path}`, 'info');
-    }
-  };
-
-  const handleContextMenu = (e: React.MouseEvent, node: any) => {
-    e.preventDefault();
-    e.stopPropagation();
-    
-    if (!multiSelect.has(node.id)) {
-      setMultiSelect(new Set([node.id]));
-    }
-    
-    setSelectedNodeId(node.id);
-    setContextNodeId(node.id);
-    setContextMenuPos({ x: e.clientX, y: e.clientY });
-    setShowContextMenu(true);
-  };
-
-  const handleCopyNode = (node: any) => {
-    setClipboard({ type: 'copy', node });
-    showToast(`Copied: ${node.name}`, 'success');
-  };
-
-  const handleCutNode = (node: any) => {
-    setClipboard({ type: 'cut', node });
-    showToast(`Cut: ${node.name}`, 'success');
-  };
-
-  const handlePasteNode = () => {
-    if (!clipboard || !selectedNodeId) return;
-    
-    const targetNode = findNodeById(selectedNodeId);
-    if (!targetNode || targetNode.type !== 'directory') return;
-    
-    if (clipboard.type === 'cut') {
-      moveNode(clipboard.node.id, targetNode.id);
-      setClipboard(null);
-    } else {
-      // Create a copy
-      const newNode = {
-        ...clipboard.node,
-        id: Date.now().toString(),
-        name: `Copy of ${clipboard.node.name}`,
-        parentId: targetNode.id,
-      };
-      
-      if (clipboard.node.type === 'file') {
-        createFile(newNode.name, clipboard.node.content, targetNode.id);
-      } else {
-        createDirectory(newNode.name, targetNode.id);
-      }
-      
-      showToast(`Pasted: ${clipboard.node.name}`, 'success');
-    }
-  };
-
-  const handleFavorite = (node: any) => {
-    updateNode(node.id, { favorite: !node.favorite });
-    showToast(node.favorite ? 'Removed from favorites' : 'Added to favorites', 'success');
-  };
-
-  const handlePin = (node: any) => {
-    updateNode(node.id, { pinned: !node.pinned });
-    showToast(node.pinned ? 'Unpinned' : 'Pinned', 'success');
-  };
-
-  const handleUpload = () => {
-    fileInputRef.current?.click();
-  };
-
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    
-    Array.from(files).forEach(file => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const content = e.target?.result as string;
-        const targetParentId = selectedNodeId && findNodeById(selectedNodeId)?.type === 'directory' ? selectedNodeId : '2';
-        createFile(file.name, content, targetParentId);
-        showToast(`Uploaded: ${file.name}`, 'success');
-      };
-      reader.readAsText(file);
-    });
-    
-    e.target.value = '';
-    setShowUploadDialog(false);
-  };
-
-  const showToast = (message: string, type: 'success' | 'error' | 'info' | 'warning') => {
-    const colors = {
-      success: 'bg-green-900 text-green-300',
-      error: 'bg-red-900 text-red-300',
-      info: 'bg-blue-900 text-blue-300',
-      warning: 'bg-yellow-900 text-yellow-300'
-    };
-    
-    const toast = document.createElement('div');
-    toast.className = `fixed top-4 right-4 ${colors[type]} px-4 py-2 rounded-lg text-sm z-50 shadow-lg animate-slideIn`;
-    toast.textContent = message;
-    document.body.appendChild(toast);
-    
-    setTimeout(() => {
-      toast.classList.add('animate-slideOut');
-      setTimeout(() => toast.remove(), 300);
-    }, 3000);
-  };
-
-  const getSortedChildren = (children: any[]) => {
-    return [...children].sort((a, b) => {
+  const getSortedNodes = useCallback((nodes: FileNode[]): FileNode[] => {
+    return [...nodes].sort((a, b) => {
       let comparison = 0;
       
       switch(sortBy) {
@@ -702,60 +395,924 @@ export const FileExplorer = () => {
           comparison = new Date(b.modified).getTime() - new Date(a.modified).getTime();
           break;
         case 'size':
-          comparison = (b.size || 0) - (a.size || 0);
-          break;
-        case 'favorite':
-          comparison = (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0);
+          const sizeA = a.type === 'file' ? (a.size || 0) : getFolderSize(a);
+          const sizeB = b.type === 'file' ? (b.size || 0) : getFolderSize(b);
+          comparison = sizeB - sizeA;
           break;
       }
       
       return sortOrder === 'asc' ? comparison : -comparison;
     });
+  }, [sortBy, sortOrder, getFolderSize]);
+
+  // File System Access API Functions
+  const handleOpenFolder = async () => {
+    try {
+      if (!('showDirectoryPicker' in window)) {
+        showToast('File System Access API is not supported in this browser. Please use Chrome or Edge.', 'error');
+        return;
+      }
+
+      const handle = await (window as any).showDirectoryPicker({
+        id: 'henu-os-root',
+        mode: 'readwrite',
+        startIn: 'desktop'
+      });
+      
+      setRootDirectoryHandle(handle);
+      setCurrentPath('/');
+      setSelectedNodeId(null);
+      setActiveFile(null);
+      setExpanded(new Set());
+      setMultiSelect(new Set());
+      
+      // Save to recent folders
+      const folderInfo = {
+        name: handle.name,
+        path: '/',
+        lastOpened: new Date().toISOString()
+      };
+      
+      const updatedRecent = [
+        folderInfo,
+        ...recentFolders.filter(f => f.name !== handle.name).slice(0, 4)
+      ];
+      setRecentFolders(updatedRecent);
+      localStorage.setItem('henu-os:recentFolders', JSON.stringify(updatedRecent));
+      
+      await loadDirectoryContents(handle, 'root');
+      showToast(`Opened: ${handle.name}`, 'success');
+    } catch (error: any) {
+      if (error.name !== 'AbortError') {
+        showToast('Failed to open folder: ' + error.message, 'error');
+        console.error('Error opening folder:', error);
+      }
+    }
   };
 
-  const renderNode = (node: any, depth: number = 0, parentPath: string = '') => {
-    if (node.name.startsWith('.') && !showHidden) {
-      return null;
+  const loadDirectoryContents = async (
+    dirHandle: any, 
+    parentId: string = 'root',
+    path: string = '/',
+    forceReload: boolean = false
+  ) => {
+    setIsLoading(true);
+    const children: FileNode[] = [];
+    const dirHandleMap = new Map(directoryHandles);
+    const fileHandleMap = new Map(fileHandles);
+    
+    try {
+      for await (const [name, handle] of dirHandle.entries()) {
+        if (name.startsWith('.') && !showHidden) continue;
+        
+        const id = `${parentId}-${name}`;
+        const nodePath = path === '/' ? `/${name}` : `${path}/${name}`;
+        
+        if (handle.kind === 'directory') {
+          dirHandleMap.set(id, handle);
+          
+          const node: FileNode = {
+            id,
+            name,
+            type: 'directory',
+            parentId: parentId === 'root' ? null : parentId,
+            path: nodePath,
+            modified: new Date().toISOString(),
+            children: [],
+            isLoaded: false,
+            handle
+          };
+          
+          children.push(node);
+        } else {
+          fileHandleMap.set(id, handle);
+          
+          const file = await handle.getFile();
+          const node: FileNode = {
+            id,
+            name,
+            type: 'file',
+            parentId: parentId === 'root' ? null : parentId,
+            path: nodePath,
+            modified: new Date(file.lastModified).toISOString(),
+            size: file.size,
+            handle,
+            content: undefined
+          };
+          
+          children.push(node);
+        }
+      }
+      
+      setDirectoryHandles(dirHandleMap);
+      setFileHandles(fileHandleMap);
+      
+      // Update file system in global state
+      if (parentId === 'root') {
+        setFileSystem(children);
+      } else {
+        // We need to update the specific node in the file system
+        const updateNodeChildren = (nodes: FileNode[], targetId: string, newChildren: FileNode[]): FileNode[] => {
+          return nodes.map(node => {
+            if (node.id === targetId) {
+              return { ...node, children: newChildren, isLoaded: true };
+            }
+            if (node.children && node.children.length > 0) {
+              return { ...node, children: updateNodeChildren(node.children, targetId, newChildren) };
+            }
+            return node;
+          });
+        };
+        
+        setFileSystem(prev => updateNodeChildren(prev, parentId, children));
+      }
+      
+    } catch (error) {
+      console.error('Error loading directory:', error);
+      showToast('Error loading folder contents', 'error');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // MODIFIED: Open file and notify CodeEditor
+  const handleOpenFile = async (node: FileNode) => {
+    if (node.type !== 'file') return;
+    
+    try {
+      let content = node.content || '';
+      
+      // Load file content if using File System API
+      if (fileHandles.has(node.id)) {
+        const fileHandle = fileHandles.get(node.id);
+        const file = await fileHandle.getFile();
+        content = await file.text();
+      }
+      
+      // Create updated node with content
+      const updatedNode = {
+        ...node,
+        content,
+        mimeType: node.mimeType || 'text/plain'
+      };
+      
+      // Open in editor via OS context
+      openFileInEditor(updatedNode);
+      
+      // Set selection
+      setSelectedNodeId(node.id);
+      setMultiSelect(new Set([node.id]));
+      
+      showToast(`Opened: ${node.name}`, 'success');
+    } catch (error) {
+      console.error('Error opening file:', error);
+      showToast('Failed to open file', 'error');
+    }
+  };
+
+  const handleOpenFolderNode = async (node: FileNode) => {
+    if (node.type !== 'directory') return;
+    
+    try {
+      const dirHandle = directoryHandles.get(node.id);
+      if (!dirHandle && node.id !== 'root') {
+        showToast('Directory handle not found', 'error');
+        return;
+      }
+      
+      if (!node.isLoaded) {
+        await loadDirectoryContents(dirHandle || rootDirectoryHandle, node.id, node.path);
+      }
+      
+      toggleExpand(node.id);
+      setCurrentPath(node.path);
+      setSelectedNodeId(node.id);
+      setMultiSelect(new Set([node.id]));
+    } catch (error) {
+      console.error('Error opening folder:', error);
+      showToast('Failed to open folder', 'error');
+    }
+  };
+
+  // Get target directory for new file/folder creation
+  const getTargetDirectory = () => {
+    if (!selectedNodeId) return rootDirectoryHandle;
+    
+    const selectedNode = findNodeById(selectedNodeId);
+    if (!selectedNode) return rootDirectoryHandle;
+    
+    // If selected node is a directory, use it
+    if (selectedNode.type === 'directory') {
+      return directoryHandles.get(selectedNode.id) || rootDirectoryHandle;
     }
     
-    const nodePath = getNodePath(node);
+    // If selected node is a file, use its parent directory
+    if (selectedNode.parentId) {
+      const parentNode = findNodeById(selectedNode.parentId);
+      if (parentNode && parentNode.type === 'directory') {
+        return directoryHandles.get(parentNode.id) || rootDirectoryHandle;
+      }
+    }
+    
+    return rootDirectoryHandle;
+  };
+
+  // Get target directory ID for state updates
+  const getTargetDirectoryId = () => {
+    if (!selectedNodeId) return null;
+    
+    const selectedNode = findNodeById(selectedNodeId);
+    if (!selectedNode) return null;
+    
+    // If selected node is a directory, use its ID
+    if (selectedNode.type === 'directory') {
+      return selectedNode.id;
+    }
+    
+    // If selected node is a file, use its parent's ID
+    if (selectedNode.parentId) {
+      const parentNode = findNodeById(selectedNode.parentId);
+      if (parentNode && parentNode.type === 'directory') {
+        return parentNode.id;
+      }
+    }
+    
+    return null;
+  };
+
+  const handleNewFile = async () => {
+    if (!rootDirectoryHandle) {
+      showToast('Please open a folder first', 'warning');
+      return;
+    }
+    
+    try {
+      const targetDirHandle = getTargetDirectory();
+      const targetDirId = getTargetDirectoryId();
+      const targetNode = targetDirId ? findNodeById(targetDirId) : null;
+      const basePath = targetNode ? targetNode.path : '/';
+      
+      const fileName = `newfile_${Date.now()}.txt`;
+      const fileHandle = await targetDirHandle.getFileHandle(fileName, { create: true });
+      
+      const writable = await fileHandle.createWritable();
+      await writable.write(`// New file created at ${new Date().toLocaleString()}\n// Edit this file to get started`);
+      await writable.close();
+      
+      const id = targetDirId ? `${targetDirId}-${fileName}` : `root-${fileName}`;
+      const filePath = basePath === '/' ? `/${fileName}` : `${basePath}/${fileName}`;
+      
+      // Update file handles in global state
+      const newFileHandles = new Map(fileHandles);
+      newFileHandles.set(id, fileHandle);
+      setFileHandles(newFileHandles);
+      
+      const newNode: FileNode = {
+        id,
+        name: fileName,
+        type: 'file',
+        parentId: targetDirId,
+        path: filePath,
+        modified: new Date().toISOString(),
+        size: 0,
+        handle: fileHandle,
+        content: `// New file created at ${new Date().toLocaleString()}\n// Edit this file to get started`
+      };
+      
+      // Update file system in global state
+      const addNewNodeToState = (newNode: FileNode) => {
+        if (targetDirId) {
+          // Add to specific directory
+          const updateNodeChildren = (nodes: FileNode[], targetId: string, newChild: FileNode): FileNode[] => {
+            return nodes.map(node => {
+              if (node.id === targetId) {
+                return { 
+                  ...node, 
+                  children: [...(node.children || []), newChild],
+                  isLoaded: true 
+                };
+              }
+              if (node.children && node.children.length > 0) {
+                return { ...node, children: updateNodeChildren(node.children, targetId, newChild) };
+              }
+              return node;
+            });
+          };
+          
+          setFileSystem(prev => updateNodeChildren(prev, targetDirId, newNode));
+          
+          // Expand the parent folder so the new file is visible
+          if (!expanded.has(targetDirId)) {
+            setExpanded(prev => new Set([...prev, targetDirId]));
+          }
+        } else {
+          // Add to root
+          setFileSystem(prev => [...prev, newNode]);
+        }
+        
+        // Set as selected and start editing
+        setSelectedNodeId(newNode.id);
+        setMultiSelect(new Set([newNode.id]));
+        
+        // Start editing immediately after state update
+        setTimeout(() => {
+          setEditingNodeId(newNode.id);
+          setEditingName(newNode.name);
+        }, 50);
+      };
+      
+      addNewNodeToState(newNode);
+      
+      // Open the new file
+      handleOpenFile(newNode);
+      
+      showToast(`Created: ${fileName}`, 'success');
+    } catch (error) {
+      console.error('Error creating file:', error);
+      showToast('Failed to create file', 'error');
+    }
+  };
+
+  const handleNewFolder = async () => {
+    if (!rootDirectoryHandle) {
+      showToast('Please open a folder first', 'warning');
+      return;
+    }
+    
+    try {
+      const targetDirHandle = getTargetDirectory();
+      const targetDirId = getTargetDirectoryId();
+      const targetNode = targetDirId ? findNodeById(targetDirId) : null;
+      const basePath = targetNode ? targetNode.path : '/';
+      
+      const folderName = `New Folder ${Date.now()}`;
+      const dirHandle = await targetDirHandle.getDirectoryHandle(folderName, { create: true });
+      
+      const id = targetDirId ? `${targetDirId}-${folderName}` : `root-${folderName}`;
+      const folderPath = basePath === '/' ? `/${folderName}` : `${basePath}/${folderName}`;
+      
+      // Update directory handles in global state
+      const newDirectoryHandles = new Map(directoryHandles);
+      newDirectoryHandles.set(id, dirHandle);
+      setDirectoryHandles(newDirectoryHandles);
+      
+      const newNode: FileNode = {
+        id,
+        name: folderName,
+        type: 'directory',
+        parentId: targetDirId,
+        path: folderPath,
+        modified: new Date().toISOString(),
+        children: [],
+        isLoaded: false,
+        handle: dirHandle
+      };
+      
+      // Update state based on where the folder was created
+      const addNewNodeToState = (newNode: FileNode) => {
+        if (targetDirId) {
+          // Add to specific directory
+          const updateNodeChildren = (nodes: FileNode[], targetId: string, newChild: FileNode): FileNode[] => {
+            return nodes.map(node => {
+              if (node.id === targetId) {
+                return { 
+                  ...node, 
+                  children: [...(node.children || []), newChild],
+                  isLoaded: true 
+                };
+              }
+              if (node.children && node.children.length > 0) {
+                return { ...node, children: updateNodeChildren(node.children, targetId, newChild) };
+              }
+              return node;
+            });
+          };
+          
+          setFileSystem(prev => updateNodeChildren(prev, targetDirId, newNode));
+          
+          // Expand the parent folder so the new folder is visible
+          if (!expanded.has(targetDirId)) {
+            setExpanded(prev => new Set([...prev, targetDirId]));
+          }
+        } else {
+          // Add to root
+          setFileSystem(prev => [...prev, newNode]);
+        }
+        
+        // Set as selected and start editing
+        setSelectedNodeId(newNode.id);
+        setMultiSelect(new Set([newNode.id]));
+        
+        // Start editing immediately after state update
+        setTimeout(() => {
+          setEditingNodeId(newNode.id);
+          setEditingName(newNode.name);
+        }, 50);
+      };
+      
+      addNewNodeToState(newNode);
+      
+      showToast(`Created: ${folderName}`, 'success');
+    } catch (error) {
+      console.error('Error creating folder:', error);
+      showToast('Failed to create folder', 'error');
+    }
+  };
+
+  const handleDeleteNode = async (node: FileNode) => {
+    if (!rootDirectoryHandle) return;
+    
+    try {
+      const parentPath = node.path.split('/').slice(0, -1).join('/') || '/';
+      const parentHandle = await getDirectoryHandleByPath(parentPath);
+      
+      if (!parentHandle) {
+        showToast('Cannot find parent directory', 'error');
+        return;
+      }
+      
+      await parentHandle.removeEntry(node.name, { recursive: node.type === 'directory' });
+      
+      const removeNode = (nodes: FileNode[], targetId: string): FileNode[] => {
+        return nodes.filter(n => n.id !== targetId)
+          .map(n => {
+            if (n.children && n.children.length > 0) {
+              return { ...n, children: removeNode(n.children, targetId) };
+            }
+            return n;
+          });
+      };
+      
+      setFileSystem(prev => removeNode(prev, node.id));
+      
+      if (node.type === 'directory') {
+        const newDirectoryHandles = new Map(directoryHandles);
+        newDirectoryHandles.delete(node.id);
+        setDirectoryHandles(newDirectoryHandles);
+      } else {
+        const newFileHandles = new Map(fileHandles);
+        newFileHandles.delete(node.id);
+        setFileHandles(newFileHandles);
+      }
+      
+      if (selectedNodeId === node.id) {
+        setSelectedNodeId(null);
+        setActiveFile(null);
+      }
+      
+      showToast(`Deleted: ${node.name}`, 'success');
+    } catch (error) {
+      console.error('Error deleting:', error);
+      showToast('Failed to delete', 'error');
+    }
+  };
+
+  const handleRenameNode = async (node: FileNode, newName: string) => {
+    if (!rootDirectoryHandle || !newName.trim()) {
+      setEditingNodeId(null);
+      return;
+    }
+    
+    const oldName = node.name;
+    const trimmedNewName = newName.trim();
+    
+    if (oldName === trimmedNewName) {
+      setEditingNodeId(null);
+      return;
+    }
+    
+    try {
+      const oldPath = node.path;
+      const parentPath = oldPath.split('/').slice(0, -1).join('/') || '/';
+      const parentHandle = await getDirectoryHandleByPath(parentPath);
+      
+      if (!parentHandle) {
+        showToast('Cannot find parent directory', 'error');
+        setEditingNodeId(null);
+        return;
+      }
+      
+      // Check if new name already exists
+      try {
+        await parentHandle.getDirectoryHandle(trimmedNewName);
+        showToast(`A folder named "${trimmedNewName}" already exists`, 'error');
+        return;
+      } catch (e) {
+        // Folder doesn't exist, continue
+      }
+      
+      try {
+        await parentHandle.getFileHandle(trimmedNewName);
+        showToast(`A file named "${trimmedNewName}" already exists`, 'error');
+        return;
+      } catch (e) {
+        // File doesn't exist, continue
+      }
+      
+      // For files: create new file, copy content, delete old
+      if (node.type === 'file') {
+        const oldHandle = fileHandles.get(node.id);
+        if (oldHandle) {
+          // Create new file with new name
+          const newFileHandle = await parentHandle.getFileHandle(trimmedNewName, { create: true });
+          
+          // Copy content
+          const file = await oldHandle.getFile();
+          const content = await file.text();
+          const writable = await newFileHandle.createWritable();
+          await writable.write(content);
+          await writable.close();
+          
+          // Delete old file
+          await parentHandle.removeEntry(oldName);
+          
+          // Update state
+          const newId = node.parentId ? `${node.parentId}-${trimmedNewName}` : `root-${trimmedNewName}`;
+          const newPath = parentPath === '/' ? `/${trimmedNewName}` : `${parentPath}/${trimmedNewName}`;
+          
+          // Update file handles
+          const newFileHandles = new Map(fileHandles);
+          newFileHandles.set(newId, newFileHandle);
+          newFileHandles.delete(node.id);
+          setFileHandles(newFileHandles);
+          
+          const updateFileInSystem = (nodes: FileNode[]): FileNode[] => {
+            return nodes.map(n => {
+              if (n.id === node.id) {
+                return {
+                  ...n,
+                  id: newId,
+                  name: trimmedNewName,
+                  path: newPath,
+                  modified: new Date().toISOString(),
+                  handle: newFileHandle
+                };
+              }
+              if (n.children && n.children.length > 0) {
+                return { ...n, children: updateFileInSystem(n.children) };
+              }
+              return n;
+            });
+          };
+          
+          setFileSystem(prev => updateFileInSystem(prev));
+          
+          // Update active file if it's the renamed file
+          if (activeFile?.id === node.id) {
+            setActiveFile({
+              ...activeFile,
+              id: newId,
+              name: trimmedNewName,
+              path: newPath,
+              handle: newFileHandle
+            });
+          }
+          
+          // Update selected node
+          if (selectedNodeId === node.id) {
+            setSelectedNodeId(newId);
+          }
+        }
+      } 
+      // For directories: create new directory, copy contents, delete old
+      else {
+        const oldHandle = directoryHandles.get(node.id);
+        if (oldHandle) {
+          // Create new directory
+          const newDirHandle = await parentHandle.getDirectoryHandle(trimmedNewName, { create: true });
+          
+          // Copy contents recursively
+          const copyDirectory = async (sourceHandle: any, targetHandle: any) => {
+            for await (const [name, handle] of sourceHandle.entries()) {
+              if (handle.kind === 'directory') {
+                const newSubDirHandle = await targetHandle.getDirectoryHandle(name, { create: true });
+                await copyDirectory(handle, newSubDirHandle);
+              } else {
+                const file = await handle.getFile();
+                const newFileHandle = await targetHandle.getFileHandle(name, { create: true });
+                const writable = await newFileHandle.createWritable();
+                await writable.write(await file.arrayBuffer());
+                await writable.close();
+              }
+            }
+          };
+          
+          await copyDirectory(oldHandle, newDirHandle);
+          
+          // Delete old directory
+          await parentHandle.removeEntry(oldName, { recursive: true });
+          
+          // Update handles
+          const newId = node.parentId ? `${node.parentId}-${trimmedNewName}` : `root-${trimmedNewName}`;
+          const newDirectoryHandles = new Map(directoryHandles);
+          newDirectoryHandles.set(newId, newDirHandle);
+          newDirectoryHandles.delete(node.id);
+          setDirectoryHandles(newDirectoryHandles);
+          
+          // Reload the parent directory to refresh the view
+          await loadDirectoryContents(parentHandle, node.parentId || 'root', parentPath, true);
+          
+          showToast(`Renamed to: ${trimmedNewName}`, 'success');
+        }
+      }
+      
+      setEditingNodeId(null);
+    } catch (error: any) {
+      console.error('Error renaming:', error);
+      showToast(`Failed to rename: ${error.message}`, 'error');
+      setEditingNodeId(null);
+    }
+  };
+
+  const getDirectoryHandleByPath = async (path: string): Promise<any | null> => {
+    if (path === '/') return rootDirectoryHandle;
+    
+    try {
+      const parts = path.split('/').filter(p => p);
+      let currentHandle = rootDirectoryHandle;
+      
+      for (const part of parts) {
+        if (!currentHandle) return null;
+        currentHandle = await currentHandle.getDirectoryHandle(part);
+      }
+      
+      return currentHandle;
+    } catch (error) {
+      console.error('Error getting handle by path:', error);
+      return null;
+    }
+  };
+
+  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!rootDirectoryHandle || !e.target.files) return;
+    
+    try {
+      const targetDirHandle = getTargetDirectory();
+      const targetDirId = getTargetDirectoryId();
+      const targetNode = targetDirId ? findNodeById(targetDirId) : null;
+      const basePath = targetNode ? targetNode.path : '/';
+      
+      for (const file of Array.from(e.target.files)) {
+        const fileHandle = await targetDirHandle.getFileHandle(file.name, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(await file.arrayBuffer());
+        await writable.close();
+        
+        const id = targetDirId ? `${targetDirId}-${file.name}` : `root-${file.name}`;
+        const filePath = basePath === '/' ? `/${file.name}` : `${basePath}/${file.name}`;
+        
+        // Update file handles
+        const newFileHandles = new Map(fileHandles);
+        newFileHandles.set(id, fileHandle);
+        setFileHandles(newFileHandles);
+        
+        const newNode: FileNode = {
+          id,
+          name: file.name,
+          type: 'file',
+          parentId: targetDirId,
+          path: filePath,
+          modified: new Date().toISOString(),
+          size: file.size,
+          handle: fileHandle,
+          content: undefined
+        };
+        
+        // Update state
+        const addNewNodeToState = (newNode: FileNode) => {
+          if (targetDirId) {
+            const updateNodeChildren = (nodes: FileNode[], targetId: string, newChild: FileNode): FileNode[] => {
+              return nodes.map(node => {
+                if (node.id === targetId) {
+                  return { 
+                    ...node, 
+                    children: [...(node.children || []), newChild],
+                    isLoaded: true 
+                  };
+                }
+                if (node.children && node.children.length > 0) {
+                  return { ...node, children: updateNodeChildren(node.children, targetId, newChild) };
+                }
+                return node;
+              });
+            };
+            
+            setFileSystem(prev => updateNodeChildren(prev, targetDirId, newNode));
+            
+            if (!expanded.has(targetDirId)) {
+              setExpanded(prev => new Set([...prev, targetDirId]));
+            }
+          } else {
+            setFileSystem(prev => [...prev, newNode]);
+          }
+        };
+        
+        addNewNodeToState(newNode);
+        
+        showToast(`Uploaded: ${file.name}`, 'success');
+      }
+    } catch (error) {
+      console.error('Error uploading files:', error);
+      showToast('Failed to upload files', 'error');
+    }
+    
+    if (e.target) {
+      e.target.value = '';
+    }
+  };
+
+  const saveFileContentToDisk = async (file: FileNode) => {
+    if (!file.handle) {
+      showToast('File handle not found', 'error');
+      return;
+    }
+
+    try {
+      const writable = await file.handle.createWritable();
+      await writable.write(file.content || '');
+      await writable.close();
+
+      // Update in global state
+      updateFileContent(file.id, file.content || '');
+      
+      showToast('File saved successfully', 'success');
+    } catch (error) {
+      console.error('Error saving file:', error);
+      showToast('Failed to save file', 'error');
+    }
+  };
+
+  const handleRefresh = async () => {
+    if (!rootDirectoryHandle) {
+      showToast('No folder open', 'warning');
+      return;
+    }
+    
+    try {
+      await loadDirectoryContents(rootDirectoryHandle, 'root', '/', true);
+      showToast('Folder refreshed', 'success');
+    } catch (error) {
+      console.error('Error refreshing:', error);
+      showToast('Failed to refresh folder', 'error');
+    }
+  };
+
+  const handleFileClick = (node: FileNode, e?: React.MouseEvent) => {
+    if (editingNodeId) return; // Don't handle clicks while editing
+    
+    const isMultiSelect = e?.ctrlKey || e?.metaKey;
+    
+    if (isMultiSelect) {
+      setMultiSelect(prev => {
+        const next = new Set(prev);
+        if (next.has(node.id)) {
+          next.delete(node.id);
+        } else {
+          next.add(node.id);
+        }
+        return next;
+      });
+      setSelectedNodeId(node.id);
+    } else {
+      setMultiSelect(new Set([node.id]));
+      setSelectedNodeId(node.id);
+    }
+    
+    if (node.type === 'file') {
+      handleOpenFile(node);
+    } else {
+      handleOpenFolderNode(node);
+    }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent, node: FileNode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    
+    if (!multiSelect.has(node.id)) {
+      setMultiSelect(new Set([node.id]));
+    }
+    
+    setSelectedNodeId(node.id);
+    setContextNodeId(node.id);
+    setContextMenuPos({ x: e.clientX, y: e.clientY });
+    setShowContextMenu(true);
+  };
+
+  const clearAllData = () => {
+    if (confirm('Are you sure you want to clear all saved data?')) {
+      localStorage.clear();
+      setFileSystem([]);
+      setActiveFile(null);
+      setCurrentPath('/');
+      setExpanded(new Set());
+      setSelectedNodeId(null);
+      setRecentFolders([]);
+      showToast('All data cleared', 'info');
+    }
+  };
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // If user is editing a name, let the input field handle it
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        if (e.key === 'Enter' && editingNodeId && editingName.trim()) {
+          const node = findNodeById(editingNodeId);
+          if (node) {
+            e.preventDefault();
+            handleRenameNode(node, editingName);
+          }
+        }
+        if (e.key === 'Escape' && editingNodeId) {
+          setEditingNodeId(null);
+        }
+        return;
+      }
+      
+      const ctrlKey = e.ctrlKey || e.metaKey;
+      
+      if (ctrlKey) {
+        switch(e.key.toLowerCase()) {
+          case 'o':
+            e.preventDefault();
+            handleOpenFolder();
+            break;
+          case 'n':
+            e.preventDefault();
+            handleNewFile();
+            break;
+          case 'd':
+            e.preventDefault();
+            if (selectedNodeId && !editingNodeId) {
+              const node = findNodeById(selectedNodeId);
+              if (node && confirm(`Delete "${node.name}"?`)) {
+                handleDeleteNode(node);
+              }
+            }
+            break;
+          case 'r':
+            e.preventDefault();
+            if (selectedNodeId && !editingNodeId) {
+              const node = findNodeById(selectedNodeId);
+              if (node) {
+                setEditingNodeId(node.id);
+                setEditingName(node.name);
+              }
+            }
+            break;
+          case 's':
+            e.preventDefault();
+            if (activeFile) {
+              updateFileContent(activeFile.id, activeFile.content || '');
+              showToast('File saved', 'success');
+            }
+            break;
+        }
+      }
+      
+      if (e.key === 'F5') {
+        e.preventDefault();
+        handleRefresh();
+      }
+      
+      if (e.key === 'Escape' && !editingNodeId) {
+        setShowContextMenu(false);
+        setShowQuickActions(false);
+      }
+    };
+    
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [selectedNodeId, activeFile, editingNodeId, editingName, findNodeById]);
+
+  const renderNode = (node: FileNode, depth: number = 0) => {
+    if (node.name.startsWith('.') && !showHidden) return null;
+    if (filterType === 'files' && node.type !== 'file') return null;
+    if (filterType === 'folders' && node.type !== 'directory') return null;
+    
     const isExpanded = expanded.has(node.id);
     const isSelected = multiSelect.has(node.id);
-    const isActiveFile = state.activeFile?.id === node.id;
+    const isActiveFile = activeFile?.id === node.id;
     const isEditing = editingNodeId === node.id;
     const isDraggedOver = dragOverNode === node.id;
     const isDragging = draggingNodeId === node.id;
-    
-    const filteredChildren = node.children?.filter((child: any) => {
-      if (searchQuery) {
-        return child.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-               child.tags?.some((tag: string) => tag.toLowerCase().includes(searchQuery.toLowerCase()));
-      }
-      return true;
-    }) || [];
+    const nodeSize = node.type === 'file' ? (node.size || 0) : getFolderSize(node);
+    const itemCount = node.type === 'directory' ? (node.children?.length || 0) : null;
 
     return (
-      <div key={node.id}>
+      <div key={node.id} className="relative">
         <div
-          draggable
-          onDragStart={(e) => handleDragStart(e, node)}
-          onDragOver={(e) => handleDragOver(e, node)}
-          onDragLeave={handleDragLeave}
-          onDrop={(e) => handleDrop(e, node)}
-          onDragEnd={() => {
-            setDraggingNodeId(null);
-            setDragOverNode(null);
-          }}
           className={`flex items-center space-x-2 px-2 py-1.5 cursor-pointer transition-all group ${
             isSelected 
-              ? 'bg-blue-900/40 border-l-2 border-blue-500' 
+              ? 'bg-red-900/20 border-l-2 border-red-500' 
               : isActiveFile
-              ? 'bg-blue-900/30 border-l-2 border-blue-500'
+              ? 'bg-red-900/10 border-l-2 border-red-400'
               : isDraggedOver
-              ? 'bg-blue-900/30 border-2 border-blue-500 border-dashed'
+              ? 'bg-red-900/10 border-2 border-red-500 border-dashed'
               : isDragging
               ? 'opacity-50'
-              : 'hover:bg-gray-800/30'
+              : 'hover:bg-white/5'
           } ${node.name.startsWith('.') ? 'opacity-60' : ''}`}
           style={{ paddingLeft: `${depth * 16 + 8}px` }}
           onClick={(e) => handleFileClick(node, e)}
@@ -763,7 +1320,7 @@ export const FileExplorer = () => {
           onContextMenu={(e) => handleContextMenu(e, node)}
         >
           {node.type === 'directory' && (
-            <button 
+            <button
               className="text-gray-400 hover:text-white transition-colors flex-shrink-0"
               onClick={(e) => {
                 e.stopPropagation();
@@ -773,19 +1330,23 @@ export const FileExplorer = () => {
               {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             </button>
           )}
-          
+
           {node.type === 'directory' ? (
-            <div className="relative">
-              <FolderIcon size={16} className="text-yellow-500/70 flex-shrink-0" />
-              {node.pinned && (
-                <Pin size={10} className="absolute -top-1 -right-1 text-blue-400" />
+            <div className="relative flex-shrink-0">
+              <FolderIcon size={16} className="text-yellow-500/70" />
+              {itemCount && itemCount > 0 && (
+                <span className="absolute -top-1 -right-1 bg-gray-800 text-[10px] text-gray-400 px-1 rounded-full">
+                  {itemCount}
+                </span>
               )}
             </div>
           ) : (
             <div className="flex-shrink-0 relative">
               {getFileIcon(node.name)}
-              {node.favorite && (
-                <Heart size={10} className="absolute -top-1 -right-1 text-red-400 fill-red-400" />
+              {nodeSize > 1024 * 1024 && (
+                <span className="absolute -top-1 -right-1 bg-gray-800 text-[8px] text-gray-400 px-1 rounded-full">
+                  L
+                </span>
               )}
             </div>
           )}
@@ -795,37 +1356,46 @@ export const FileExplorer = () => {
               type="text"
               value={editingName}
               onChange={(e) => setEditingName(e.target.value)}
-              onBlur={() => handleRename(node.id)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleRename(node.id);
-                if (e.key === 'Escape') setEditingNodeId(null);
+              onBlur={() => {
+                if (editingName.trim() && node) {
+                  handleRenameNode(node, editingName);
+                } else {
+                  setEditingNodeId(null);
+                }
               }}
-              className="flex-1 bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-300 font-mono focus:outline-none focus:border-blue-500"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (editingName.trim() && node) {
+                    handleRenameNode(node, editingName);
+                  }
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setEditingNodeId(null);
+                }
+              }}
+              onFocus={(e) => {
+                const nameWithoutExt = node.name.lastIndexOf('.') > 0 
+                  ? node.name.substring(0, node.name.lastIndexOf('.'))
+                  : node.name;
+                e.currentTarget.setSelectionRange(0, nameWithoutExt.length);
+              }}
+              className="flex-1 bg-gray-900 border border-red-500 rounded px-2 py-1 text-sm text-white font-mono focus:outline-none focus:ring-1 focus:ring-red-500 focus:border-red-500"
               autoFocus
+              onClick={(e) => e.stopPropagation()}
             />
           ) : (
             <div className="flex-1 min-w-0">
               <span className={`text-sm font-mono truncate flex items-center gap-1 ${
-                isActiveFile ? 'text-blue-300' : 'text-gray-300'
+                isActiveFile ? 'text-red-300' : 'text-gray-300'
               }`}>
                 {node.name}
-                {isActiveFile && <span className="text-xs text-blue-400 animate-pulse">●</span>}
+                {isActiveFile && <span className="text-xs text-red-400 animate-pulse">●</span>}
                 {node.name.startsWith('.') && <span className="text-xs text-gray-500 ml-1">(hidden)</span>}
-                {node.locked && <Lock size={10} className="text-gray-500" />}
               </span>
-              
-              {node.tags && node.tags.length > 0 && showTags && (
-                <div className="flex flex-wrap gap-1 mt-0.5">
-                  {node.tags.slice(0, 2).map((tag: string) => (
-                    <span key={tag} className="text-[10px] bg-gray-800 text-gray-400 px-1 rounded">
-                      {tag}
-                    </span>
-                  ))}
-                  {node.tags.length > 2 && (
-                    <span className="text-[10px] text-gray-500">+{node.tags.length - 2}</span>
-                  )}
-                </div>
-              )}
             </div>
           )}
           
@@ -833,7 +1403,7 @@ export const FileExplorer = () => {
             <div className="flex items-center space-x-2">
               {node.type === 'file' && (
                 <span className="text-xs text-gray-500 flex-shrink-0">
-                  {node.size ? `${(node.size / 1024).toFixed(1)}KB` : '0KB'}
+                  {formatFileSize(nodeSize)}
                 </span>
               )}
               
@@ -841,22 +1411,12 @@ export const FileExplorer = () => {
                 {new Date(node.modified).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </span>
               
-              {/* Quick actions on hover */}
               <div className="opacity-0 group-hover:opacity-100 flex items-center space-x-1 transition-opacity">
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleFavorite(node);
-                  }}
-                  className="p-0.5 hover:bg-gray-700 rounded text-gray-400 hover:text-red-400"
-                  title={node.favorite ? "Remove from favorites" : "Add to favorites"}
-                >
-                  <Heart size={12} className={node.favorite ? "fill-red-400 text-red-400" : ""} />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    startRename(node);
+                    setEditingNodeId(node.id);
+                    setEditingName(node.name);
                   }}
                   className="p-0.5 hover:bg-gray-700 rounded text-gray-400 hover:text-yellow-400"
                   title="Rename (Ctrl+R)"
@@ -868,10 +1428,10 @@ export const FileExplorer = () => {
           )}
         </div>
         
-        {node.type === 'directory' && isExpanded && filteredChildren.length > 0 && (
+        {node.type === 'directory' && isExpanded && node.children && node.children.length > 0 && (
           <div>
-            {getSortedChildren(filteredChildren).map((child: any) => 
-              renderNode(child, depth + 1, nodePath)
+            {getSortedNodes(node.children).map((child: FileNode) => 
+              renderNode(child, depth + 1)
             )}
           </div>
         )}
@@ -879,349 +1439,331 @@ export const FileExplorer = () => {
     );
   };
 
-  const handleCreateHere = () => {
-    if (contextNodeId) {
-      const node = findNodeById(contextNodeId);
-      if (node?.type === 'directory') {
-        handleNewFile(node.id);
-      } else if (node?.parentId) {
-        handleNewFile(node.parentId);
-      } else {
-        handleNewFile();
-      }
-    }
-    setShowContextMenu(false);
-  };
+  const stats = getStats();
 
-  const handleCreateFolderHere = () => {
-    if (contextNodeId) {
-      const node = findNodeById(contextNodeId);
-      if (node?.type === 'directory') {
-        handleNewFolder(node.id);
-      } else if (node?.parentId) {
-        handleNewFolder(node.parentId);
-      } else {
-        handleNewFolder();
-      }
-    }
-    setShowContextMenu(false);
-  };
-
-  const handleRefresh = () => {
-    // Force re-render
-    updateFileSystem([...state.fileSystem]);
-    showToast('Refreshed file system', 'info');
-  };
-
-  const getTotalItems = () => {
-    return getAllVisibleNodes().length;
-  };
-
-  const selectedNode = selectedNodeId ? findNodeById(selectedNodeId) : null;
-  const selectedNodes = Array.from(multiSelect).map(id => findNodeById(id)).filter(Boolean);
-
-  // Navigation functions
-  const navigateTo = (index: number) => {
-    const newPath = '/' + breadcrumb.slice(0, index + 1).join('/');
-    setCurrentPath(newPath);
-  };
-
-  const getCurrentDirectoryItems = () => {
-    const currentNode = getNodeByPath(state.currentPath);
-    return currentNode?.children?.length || 0;
-  };
-
-  return (
-    <div className="h-full flex flex-col bg-gradient-to-b from-gray-900 to-black">
-      {/* Header */}
-      <div className="p-3 border-b border-gray-800 flex items-center justify-between bg-gray-900/80 backdrop-blur-sm">
-        <div className="flex items-center space-x-3">
-          <div className="flex items-center space-x-2">
-            <FolderTree size={16} className="text-blue-400" />
-            <span className="text-sm text-gray-300 font-mono">File Explorer</span>
-            <div className="text-xs text-blue-500 px-2 py-0.5 bg-blue-900/30 rounded border border-blue-700/50">
-              v2.0
+  // Initial screen when no folder is open
+  if (!rootDirectoryHandle) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center bg-transparent p-4">
+        <div className="max-w-2xl w-full text-center">
+          <div className="relative mb-4">
+            <div className="absolute inset-0 bg-gradient-to-r from-red-500/10 to-purple-500/10 blur-3xl rounded-full"></div>
+            <FolderOpen size={64} className="relative mx-auto text-red-400" />
+          </div>
+          
+          <h1 className="text-2xl font-bold bg-gradient-to-r from-red-400 via-purple-400 to-pink-400 bg-clip-text text-transparent mb-2">
+            HENU OS File Explorer
+          </h1>
+          
+          <p className="text-gray-400 text-sm mb-4 max-w-md mx-auto">
+            Select a folder from your computer to browse files and folders
+          </p>
+          
+          <button
+            onClick={handleOpenFolder}
+            className="group relative px-6 py-3 bg-gradient-to-r from-red-600 to-purple-600 rounded-xl text-white font-medium transition-all duration-300 transform hover:scale-105 hover:shadow-xl hover:shadow-red-500/30 mb-4"
+          >
+            <div className="absolute inset-0 bg-gradient-to-r from-red-500 to-purple-500 rounded-xl blur-md opacity-50 group-hover:opacity-70 transition-opacity"></div>
+            <span className="relative flex items-center justify-center space-x-2">
+              <FolderOpen size={18} />
+              <span className="text-base">Open Folder</span>
+            </span>
+          </button>
+          
+          {recentFolders.length > 0 && (
+            <div className="mt-6 bg-gray-900/30 border border-gray-800 rounded-xl p-4 max-w-md mx-auto">
+              <h3 className="text-gray-300 font-medium mb-3">Recent Folders</h3>
+              <div className="space-y-2">
+                {recentFolders.slice(0, 3).map((folder, index) => (
+                  <button
+                    key={index}
+                    onClick={() => {
+                      showToast(`Switch to "${folder.name}" initiated`, 'info');
+                      handleOpenFolder();
+                    }}
+                    className="w-full flex items-center space-x-3 p-2 hover:bg-gray-800/50 rounded-lg cursor-pointer transition-colors"
+                  >
+                    <FolderIcon size={16} className="text-red-400" />
+                    <div className="text-left flex-1">
+                      <div className="text-gray-300 text-sm truncate">{folder.name}</div>
+                      <div className="text-xs text-gray-500">
+                        {new Date(folder.lastOpened).toLocaleDateString()}
+                      </div>
+                    </div>
+                    <ArrowUpRight size={12} className="text-gray-600" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          
+          <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl mx-auto">
+            <div className="p-4 bg-gray-900/50 rounded-xl border border-gray-800">
+              <div className="w-10 h-10 bg-red-500/10 rounded-lg flex items-center justify-center mb-2 mx-auto">
+                <HardDrive size={20} className="text-red-400" />
+              </div>
+              <h3 className="text-gray-300 font-medium text-sm">Real File Access</h3>
+              <p className="text-xs text-gray-500 mt-1">Access actual files from your computer</p>
+            </div>
+            
+            <div className="p-4 bg-gray-900/50 rounded-xl border border-gray-800">
+              <div className="w-10 h-10 bg-purple-500/10 rounded-lg flex items-center justify-center mb-2 mx-auto">
+                <LayoutGrid size={20} className="text-purple-400" />
+              </div>
+              <h3 className="text-gray-300 font-medium text-sm">Modern UI</h3>
+              <p className="text-xs text-gray-500 mt-1">Beautiful, intuitive interface</p>
+            </div>
+            
+            <div className="p-4 bg-gray-900/50 rounded-xl border border-gray-800">
+              <div className="w-10 h-10 bg-green-500/10 rounded-lg flex items-center justify-center mb-2 mx-auto">
+                <Zap size={20} className="text-green-400" />
+              </div>
+              <h3 className="text-gray-300 font-medium text-sm">Fast & Efficient</h3>
+              <p className="text-xs text-gray-500 mt-1">Quick file operations</p>
             </div>
           </div>
           
-          {/* Breadcrumb Navigation */}
-          <div className="flex items-center space-x-1 text-xs bg-gray-900/50 rounded-lg px-3 py-1.5 border border-gray-800">
-            <button
-              onClick={() => setCurrentPath('/')}
-              className="text-gray-400 hover:text-white transition-colors"
-              title="Root Directory"
-            >
-              <FolderOpen size={12} />
-            </button>
-            <span className="text-gray-600 mx-1">/</span>
-            {breadcrumb.map((part, index) => (
-              <div key={index} className="flex items-center">
-                <button
-                  onClick={() => navigateTo(index)}
-                  className="text-gray-300 hover:text-blue-400 transition-colors px-1 py-0.5 rounded hover:bg-gray-800"
-                >
-                  {part}
-                </button>
-                {index < breadcrumb.length - 1 && (
-                  <span className="text-gray-600 mx-1">/</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-        
-        <div className="flex items-center space-x-2">
-          <button
-            onClick={() => setShowHidden(!showHidden)}
-            className="p-2 hover:bg-gray-800 rounded transition-colors text-gray-400 hover:text-gray-300"
-            title={showHidden ? "Hide Hidden Files" : "Show Hidden Files"}
-          >
-            {showHidden ? <EyeOff size={14} /> : <Eye size={14} />}
-          </button>
-          
-          <button
-            onClick={() => setShowInfoPanel(!showInfoPanel)}
-            className="p-2 hover:bg-gray-800 rounded transition-colors text-gray-400 hover:text-gray-300"
-            title="Toggle Info Panel (Ctrl+S)"
-          >
-            <Info size={14} />
-          </button>
-          
-          <button
-            onClick={handleRefresh}
-            className="p-2 hover:bg-gray-800 rounded transition-colors text-gray-400 hover:text-gray-300"
-            title="Refresh"
-          >
-            <RefreshCw size={14} />
-          </button>
-          
-          <div className="relative group">
-            <button
-              onClick={() => setShowQuickActions(!showQuickActions)}
-              className="p-2 hover:bg-gray-800 rounded transition-colors text-gray-400 hover:text-gray-300"
-              title="Quick Actions"
-            >
-              <Zap size={14} />
-            </button>
-            
-            {showQuickActions && (
-              <div className="absolute right-0 top-full mt-1 bg-gray-900 border border-gray-700 rounded-lg shadow-lg py-1 min-w-48 z-10">
-                <button
-                  onClick={handleUpload}
-                  className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2"
-                >
-                  <Upload size={14} />
-                  <span>Upload Files</span>
-                </button>
-                <button
-                  onClick={() => setShowUploadDialog(true)}
-                  className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2"
-                >
-                  <FolderInput size={14} />
-                  <span>Upload Folder</span>
-                </button>
-                <div className="border-t border-gray-700 my-1"></div>
-                <button
-                  onClick={() => setShowTags(!showTags)}
-                  className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2"
-                >
-                  <Tag size={14} />
-                  <span>{showTags ? "Hide Tags" : "Show Tags"}</span>
-                </button>
-                <button
-                  onClick={() => setViewMode(viewMode === 'compact' ? 'list' : 'compact')}
-                  className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2"
-                >
-                  <Minimize2 size={14} />
-                  <span>{viewMode === 'compact' ? "Normal View" : "Compact View"}</span>
-                </button>
-              </div>
-            )}
-          </div>
-          
-          <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search files..."
-              className="pl-9 pr-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-300 placeholder-gray-500 focus:outline-none focus:border-blue-500 w-64"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 transform -translate-y-1/2 text-gray-500 hover:text-gray-300"
-              >
-                <X size={12} />
-              </button>
-            )}
+          <div className="mt-6 text-xs text-gray-600">
+            <p className="mb-1">Supported in Chrome, Edge, and other Chromium browsers</p>
+            <p>You'll need to grant permission to access the folder</p>
           </div>
         </div>
       </div>
+    );
+  }
 
-      {/* Toolbar */}
-      <div className="px-4 py-3 border-b border-gray-800 flex items-center justify-between bg-gray-900/60">
+  return (
+    <div ref={containerRef} className="h-full flex flex-col bg-transparent overflow-hidden">
+      {/* Folder Navigation */}
+      <div className="p-2 border-b border-gray-800/50 bg-black/40 flex items-center justify-between">
         <div className="flex items-center space-x-2">
           <button
-            onClick={() => handleNewFile()}
-            className="flex items-center space-x-2 px-4 py-2 bg-blue-900/40 hover:bg-blue-800/40 rounded-lg text-sm text-blue-300 transition-colors"
-            title="New File (Ctrl+N)"
+            onClick={handleOpenFolder}
+            className="group relative px-3 py-1.5 bg-gradient-to-r from-red-600 to-purple-600 rounded text-white text-xs font-medium transition-all duration-200 transform hover:scale-105 hover:shadow-lg hover:shadow-red-500/20 flex items-center space-x-2"
+            title="Switch Folder (Ctrl+O)"
           >
-            <FilePlus size={14} />
-            <span>New File</span>
+            <div className="absolute inset-0 bg-gradient-to-r from-red-500 to-purple-500 rounded blur opacity-30 group-hover:opacity-50 transition-opacity"></div>
+            <FolderOpen size={12} className="relative" />
+            <span className="relative">Switch Folder</span>
           </button>
           
-          <button
-            onClick={() => handleNewFolder()}
-            className="flex items-center space-x-2 px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-sm text-gray-300 transition-colors"
-          >
-            <FolderPlusIcon size={14} />
-            <span>New Folder</span>
-          </button>
-          
-          <button
-            onClick={handleUpload}
-            className="flex items-center space-x-2 px-4 py-2 bg-purple-900/40 hover:bg-purple-800/40 rounded-lg text-sm text-purple-300 transition-colors"
-          >
-            <Upload size={14} />
-            <span>Upload</span>
-          </button>
-          
-          {multiSelect.size > 0 && (
-            <div className="flex items-center space-x-2 ml-2 pl-2 border-l border-gray-700">
-              <span className="text-xs text-gray-400">{multiSelect.size} selected</span>
-              <button
-                onClick={() => {
-                  selectedNodes.forEach(node => node && handleDelete(node.id));
-                  setMultiSelect(new Set());
-                }}
-                className="px-3 py-1.5 bg-red-900/30 hover:bg-red-800/40 rounded text-xs text-red-300"
-              >
-                Delete All
-              </button>
-              <button
-                onClick={() => {
-                  selectedNodes.forEach(node => node && handleDownload(node));
-                }}
-                className="px-3 py-1.5 bg-green-900/30 hover:bg-green-800/40 rounded text-xs text-green-300"
-              >
-                Download All
-              </button>
+          {rootDirectoryHandle && (
+            <div className="text-xs text-gray-400 font-mono px-2 py-1 bg-black/30 rounded border border-gray-800">
+              <span className="text-gray-500">Current: </span>
+              <span className="text-gray-300 truncate max-w-[150px]">
+                {rootDirectoryHandle.name}
+              </span>
             </div>
           )}
         </div>
         
-        <div className="flex items-center space-x-4">
-          <div className="flex items-center space-x-2">
-            <Filter size={12} className="text-gray-500" />
-            <select
-              value={filterType}
-              onChange={(e) => setFilterType(e.target.value as any)}
-              className="px-3 py-1.5 bg-gray-800 border border-gray-700 rounded text-xs text-gray-300 focus:outline-none focus:border-blue-500"
-            >
-              <option value="all">All Items</option>
-              <option value="files">Files Only</option>
-              <option value="folders">Folders Only</option>
-            </select>
-          </div>
-          
-          <div className="flex items-center space-x-1">
+        <div className="flex items-center space-x-1">
+          <button
+            onClick={handleRefresh}
+            className="p-1.5 hover:bg-gray-800 rounded text-gray-500 hover:text-red-400 transition-colors"
+            title="Refresh (F5)"
+          >
+            <RefreshCw size={14} />
+          </button>
+        </div>
+      </div>
+
+      {/* Toolbar */}
+      <div className="px-2 py-1.5 border-b border-gray-800 flex items-center justify-between bg-black/20">
+        <div className="flex items-center space-x-1">
+          <button
+            onClick={() => handleNewFile()}
+            className="p-2 hover:bg-red-900/30 rounded text-red-400 transition-colors"
+            title="New File (Ctrl+N)"
+          >
+            <FilePlus size={16} />
+          </button>
+
+          <button
+            onClick={() => handleNewFolder()}
+            className="p-2 hover:bg-gray-800 rounded text-gray-400 transition-colors"
+            title="New Folder"
+          >
+            <FolderPlusIcon size={16} />
+          </button>
+
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="p-2 hover:bg-purple-900/30 rounded text-purple-400 transition-colors"
+            title="Upload Files"
+          >
+            <Upload size={16} />
+          </button>
+
+          <button
+            onClick={() => setExpanded(new Set())}
+            className="p-2 hover:bg-gray-800 rounded text-gray-400 hover:text-gray-200 transition-colors"
+            title="Collapse All Folders"
+          >
+            <FolderTree size={16} />
+          </button>
+
+          <div className="flex items-center space-x-1 bg-gray-900/50 rounded p-1 ml-2">
             <button
               onClick={() => setViewMode('list')}
-              className={`p-2 rounded ${viewMode === 'list' ? 'bg-blue-900/40 text-blue-300' : 'hover:bg-gray-800 text-gray-500'}`}
-              title="List View"
+              className={`px-2 py-1 rounded text-xs transition-all duration-200 ${
+                viewMode === 'list' 
+                  ? 'bg-gray-800 text-white' 
+                  : 'text-gray-500 hover:text-gray-300'
+              }`}
             >
               <List size={14} />
             </button>
             <button
               onClick={() => setViewMode('grid')}
-              className={`p-2 rounded ${viewMode === 'grid' ? 'bg-blue-900/40 text-blue-300' : 'hover:bg-gray-800 text-gray-500'}`}
-              title="Grid View"
+              className={`px-2 py-1 rounded text-xs transition-all duration-200 ${
+                viewMode === 'grid' 
+                  ? 'bg-gray-800 text-white' 
+                  : 'text-gray-500 hover:text-gray-300'
+              }`}
             >
-              <Grid3x3 size={14} />
-            </button>
-            <button
-              onClick={() => setViewMode('compact')}
-              className={`p-2 rounded ${viewMode === 'compact' ? 'bg-blue-900/40 text-blue-300' : 'hover:bg-gray-800 text-gray-500'}`}
-              title="Compact View"
-            >
-              <Minimize2 size={14} />
-            </button>
-          </div>
-          
-          <div className="flex items-center space-x-2">
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="px-3 py-1.5 bg-gray-800 border border-gray-700 rounded text-xs text-gray-300 focus:outline-none focus:border-blue-500"
-            >
-              <option value="name">Name</option>
-              <option value="type">Type</option>
-              <option value="modified">Modified</option>
-              <option value="size">Size</option>
-              <option value="favorite">Favorite</option>
-            </select>
-            
-            <button
-              onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
-              className="p-2 hover:bg-gray-800 rounded text-gray-400 hover:text-white"
-              title={`Sort ${sortOrder === 'asc' ? 'Descending' : 'Ascending'}`}
-            >
-              {sortOrder === 'asc' ? '↑' : '↓'}
+              <Grid size={14} />
             </button>
           </div>
         </div>
+        
+        <div className="flex items-center space-x-2">
+          <button
+            onClick={() => setShowInfoPanel(!showInfoPanel)}
+            className={`p-1.5 rounded text-xs transition-all duration-200 ${
+              showInfoPanel 
+                ? 'bg-red-500/10 text-red-400 border border-red-500/20' 
+                : 'text-gray-400 hover:text-white hover:bg-gray-800/50'
+            }`}
+          >
+            <PanelRight size={14} />
+          </button>
+        </div>
       </div>
+
+      {/* Current Location Indicator */}
+      {selectedNodeId && (
+        <div className="px-2 py-1.5 bg-black/10 border-b border-gray-800/30">
+          <div className="flex items-center space-x-2 text-xs">
+            <span className="text-gray-500">Creating in:</span>
+            <span className="text-gray-300 font-mono truncate max-w-[200px]">
+              {(() => {
+                const targetDirId = getTargetDirectoryId();
+                if (!targetDirId) return '/ (root)';
+                const targetNode = findNodeById(targetDirId);
+                return targetNode ? targetNode.path : '/ (root)';
+              })()}
+            </span>
+            {selectedNodeId && (
+              <span className="text-gray-500 text-xs">
+                (Selected: {findNodeById(selectedNodeId)?.name})
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <div className="flex-1 flex overflow-hidden">
         {/* File List */}
-        <div className={`flex-1 overflow-auto p-4 ${showInfoPanel ? 'w-3/4' : 'w-full'}`}>
-          {state.fileSystem.map((node: any) => renderNode(node))}
-          
-          {searchQuery && getTotalItems() === 0 && (
-            <div className="text-center text-gray-500 mt-12">
-              <Search size={48} className="mx-auto mb-4 text-gray-600" />
-              <div className="text-lg mb-2">No files found for "{searchQuery}"</div>
-              <div className="text-sm text-gray-600">Try a different search term</div>
+        <div className={`flex-1 overflow-auto p-1 ${showInfoPanel ? 'w-3/4' : 'w-full'}`}>
+          {isLoading ? (
+            <div className="flex flex-col items-center justify-center h-full">
+              <div className="relative">
+                <div className="absolute inset-0 bg-gradient-to-r from-red-500/10 to-purple-500/10 blur-2xl rounded-full"></div>
+                <RefreshCw size={32} className="relative text-red-400 animate-spin" />
+              </div>
+              <div className="mt-4 text-gray-400 text-sm">Loading folder contents...</div>
             </div>
-          )}
-          
-          {getTotalItems() === 0 && !searchQuery && (
-            <div className="text-center text-gray-500 mt-12">
-              <FolderIcon size={64} className="mx-auto mb-6 text-gray-600" />
-              <div className="text-xl mb-3">This folder is empty</div>
-              <div className="text-sm text-gray-600 mb-8">Create a new file or folder to get started</div>
-              <div className="flex justify-center space-x-4">
+          ) : fileSystem.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-full text-center p-4">
+              <div className="relative mb-4">
+                <div className="absolute inset-0 bg-gradient-to-r from-red-500/10 to-purple-500/10 blur-3xl rounded-full"></div>
+                <FolderIcon size={48} className="relative text-gray-600" />
+              </div>
+              <h3 className="text-lg font-bold text-gray-300 mb-2">This folder is empty</h3>
+              <p className="text-gray-500 mb-4 max-w-md text-sm">
+                Create new files or folders, or upload existing files to get started
+              </p>
+              <div className="flex flex-col sm:flex-row items-center space-y-2 sm:space-y-0 sm:space-x-4">
                 <button
-                  onClick={() => handleNewFile()}
-                  className="px-6 py-3 bg-blue-900/40 hover:bg-blue-800/40 rounded-lg text-sm text-blue-300 flex items-center space-x-2"
+                  onClick={handleNewFile}
+                  className="px-4 py-2 bg-gradient-to-r from-red-600 to-red-700 rounded text-white font-medium hover:shadow-lg hover:shadow-red-500/30 transition-all duration-300 flex items-center space-x-2"
                 >
-                  <FilePlus size={16} />
+                  <FilePlus size={14} />
                   <span>New File</span>
                 </button>
                 <button
-                  onClick={() => handleNewFolder()}
-                  className="px-6 py-3 bg-gray-800 hover:bg-gray-700 rounded-lg text-sm text-gray-300 flex items-center space-x-2"
+                  onClick={handleNewFolder}
+                  className="px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded text-gray-300 font-medium transition-colors flex items-center space-x-2"
                 >
-                  <FolderPlusIcon size={16} />
+                  <FolderPlus size={14} />
                   <span>New Folder</span>
-                </button>
-                <button
-                  onClick={handleUpload}
-                  className="px-6 py-3 bg-purple-900/40 hover:bg-purple-800/40 rounded-lg text-sm text-purple-300 flex items-center space-x-2"
-                >
-                  <Upload size={16} />
-                  <span>Upload</span>
                 </button>
               </div>
             </div>
+          ) : viewMode === 'grid' ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
+              {getSortedNodes(fileSystem).map((node: FileNode) => {
+                if (node.name.startsWith('.') && !showHidden) return null;
+                if (filterType === 'files' && node.type !== 'file') return null;
+                if (filterType === 'folders' && node.type !== 'directory') return null;
+                
+                const isSelected = multiSelect.has(node.id);
+                const isActiveFile = activeFile?.id === node.id;
+                const nodeSize = node.type === 'file' ? (node.size || 0) : getFolderSize(node);
+                const itemCount = node.type === 'directory' ? (node.children?.length || 0) : null;
+                
+                return (
+                  <div
+                    key={node.id}
+                    className={`group relative p-3 rounded-lg border cursor-pointer transition-all duration-300 ${
+                      isSelected 
+                        ? 'border-red-500 bg-red-500/5' 
+                        : isActiveFile
+                        ? 'border-red-500/30 bg-gray-800/30'
+                        : 'border-gray-800 hover:border-gray-700 hover:bg-gray-800/20'
+                    }`}
+                    onClick={() => handleFileClick(node)}
+                    onDoubleClick={() => node.type === 'directory' && handleOpenFolderNode(node)}
+                    onContextMenu={(e) => handleContextMenu(e, node)}
+                  >
+                    <div className="relative z-10">
+                      <div className="flex flex-col items-center text-center">
+                        <div className="mb-2 p-2 bg-gray-900/50 rounded">
+                          {node.type === 'directory' ? (
+                            <FolderIcon size={24} className="text-red-400" />
+                          ) : (
+                            getFileIcon(node.name)
+                          )}
+                        </div>
+                        
+                        <div className="w-full">
+                          <div className="text-xs font-medium text-gray-200 truncate mb-1">
+                            {node.name}
+                          </div>
+                          <div className="text-xs text-gray-500">
+                            {node.type === 'file' 
+                              ? formatFileSize(nodeSize)
+                              : `${itemCount} items`
+                            }
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {getSortedNodes(fileSystem).map((node: FileNode) => renderNode(node))}
+            </div>
           )}
         </div>
-
+        
         {/* Info Panel */}
-        {showInfoPanel && selectedNode && (
+        {showInfoPanel && selectedNodeId && (
           <div className="w-1/4 border-l border-gray-800 bg-gray-900/50 p-4 overflow-auto">
             <div className="mb-6">
               <div className="flex items-center justify-between mb-4">
@@ -1234,101 +1776,115 @@ export const FileExplorer = () => {
                 </button>
               </div>
               
-              <div className="space-y-4">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-gray-800 rounded-lg">
-                    {selectedNode.type === 'directory' ? (
-                      <FolderIcon size={24} className="text-yellow-500" />
-                    ) : (
-                      getFileIcon(selectedNode.name)
-                    )}
+              {(() => {
+                const node = findNodeById(selectedNodeId);
+                if (!node) return null;
+                
+                const nodeSize = node.type === 'file' ? (node.size || 0) : getFolderSize(node);
+                const itemCount = node.type === 'directory' ? (node.children?.length || 0) : null;
+                
+                return (
+                  <div className="space-y-4">
+                    <div className="flex items-center space-x-3">
+                      <div className="p-2 bg-gray-800 rounded-lg">
+                        {node.type === 'directory' ? (
+                          <FolderIcon size={24} className="text-yellow-500" />
+                        ) : (
+                          getFileIcon(node.name)
+                        )}
+                      </div>
+                      <div>
+                        <div className="text-gray-300 font-mono truncate">{node.name}</div>
+                        <div className="text-xs text-gray-500">{node.type === 'file' ? 'File' : 'Folder'}</div>
+                      </div>
+                    </div>
+                    
+                    <div className="space-y-2">
+                      <div className="text-xs text-gray-500">Path</div>
+                      <div className="text-sm text-gray-300 font-mono bg-gray-800 p-2 rounded break-all">
+                        {node.path}
+                      </div>
+                    </div>
+                    
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <div className="text-xs text-gray-500">Size</div>
+                        <div className="text-sm text-gray-300">
+                          {node.type === 'file'
+                            ? formatFileSize(nodeSize)
+                            : `${itemCount} items`
+                          }
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-gray-500">Modified</div>
+                        <div className="text-sm text-gray-300">
+                          {new Date(node.modified).toLocaleDateString()}
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className="pt-4 border-t border-gray-800">
+                      <div className="text-xs text-gray-500 mb-2">Quick Actions</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => {
+                            if (node.type === 'file') {
+                              handleOpenFile(node);
+                            } else {
+                              handleOpenFolderNode(node);
+                            }
+                            setShowInfoPanel(false);
+                          }}
+                          className="flex items-center justify-center space-x-1 px-2 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-xs text-gray-300 transition-colors"
+                        >
+                          <ExternalLink size={12} />
+                          <span>Open</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setEditingNodeId(node.id);
+                            setEditingName(node.name);
+                            setShowInfoPanel(false);
+                          }}
+                          className="flex items-center justify-center space-x-1 px-2 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-xs text-gray-300 transition-colors"
+                        >
+                          <Edit3 size={12} />
+                          <span>Rename</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (confirm(`Delete "${node.name}"?`)) {
+                              handleDeleteNode(node);
+                              setShowInfoPanel(false);
+                            }
+                          }}
+                          className="flex items-center justify-center space-x-1 px-2 py-1.5 bg-red-500/10 hover:bg-red-500/20 rounded text-xs text-red-400 transition-colors col-span-2"
+                        >
+                          <Trash2 size={12} />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <div className="text-gray-300 font-mono truncate">{selectedNode.name}</div>
-                    <div className="text-xs text-gray-500">{selectedNode.type === 'file' ? 'File' : 'Folder'}</div>
-                  </div>
+                );
+              })()}
+            </div>
+            
+            <div className="p-4 border-t border-gray-800">
+              <div className="text-xs text-gray-500 uppercase tracking-wider mb-2">Storage Stats</div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-gray-400">Total Size</span>
+                  <span className="text-white">{formatFileSize(stats.totalSize)}</span>
                 </div>
-                
-                <div className="space-y-2">
-                  <div className="text-xs text-gray-500">Path</div>
-                  <div className="text-sm text-gray-300 font-mono bg-gray-800 p-2 rounded break-all">
-                    {getNodePath(selectedNode)}
-                  </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-gray-400">Files</span>
+                  <span className="text-white">{stats.fileCount}</span>
                 </div>
-                
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <div className="text-xs text-gray-500">Size</div>
-                    <div className="text-sm text-gray-300">
-                      {selectedNode.type === 'file' 
-                        ? `${(selectedNode.size || 0) / 1024} KB`
-                        : `${selectedNode.children?.length || 0} items`
-                      }
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-gray-500">Modified</div>
-                    <div className="text-sm text-gray-300">
-                      {new Date(selectedNode.modified).toLocaleString()}
-                    </div>
-                  </div>
-                </div>
-                
-                {selectedNode.description && (
-                  <div>
-                    <div className="text-xs text-gray-500">Description</div>
-                    <div className="text-sm text-gray-300 mt-1">
-                      {selectedNode.description}
-                    </div>
-                  </div>
-                )}
-                
-                {selectedNode.tags && selectedNode.tags.length > 0 && (
-                  <div>
-                    <div className="text-xs text-gray-500 mb-2">Tags</div>
-                    <div className="flex flex-wrap gap-1">
-                      {selectedNode.tags.map((tag: string) => (
-                        <span key={tag} className="text-xs bg-gray-800 text-gray-400 px-2 py-1 rounded">
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                
-                <div className="pt-4 border-t border-gray-800">
-                  <div className="text-xs text-gray-500 mb-2">Quick Actions</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={() => handleFavorite(selectedNode)}
-                      className="flex items-center justify-center space-x-1 px-2 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-xs text-gray-300"
-                    >
-                      <Heart size={12} className={selectedNode.favorite ? "text-red-400" : ""} />
-                      <span>{selectedNode.favorite ? "Unfavorite" : "Favorite"}</span>
-                    </button>
-                    <button
-                      onClick={() => handlePin(selectedNode)}
-                      className="flex items-center justify-center space-x-1 px-2 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-xs text-gray-300"
-                    >
-                      <Pin size={12} className={selectedNode.pinned ? "text-blue-400" : ""} />
-                      <span>{selectedNode.pinned ? "Unpin" : "Pin"}</span>
-                    </button>
-                    <button
-                      onClick={() => handleCopyPath(selectedNode)}
-                      className="flex items-center justify-center space-x-1 px-2 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-xs text-gray-300"
-                    >
-                      <Copy size={12} />
-                      <span>Copy Path</span>
-                    </button>
-                    <button
-                      onClick={() => selectedNode.type === 'file' && handleDownload(selectedNode)}
-                      className="flex items-center justify-center space-x-1 px-2 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-xs text-gray-300"
-                      disabled={selectedNode.type !== 'file'}
-                    >
-                      <Download size={12} />
-                      <span>Download</span>
-                    </button>
-                  </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-gray-400">Folders</span>
+                  <span className="text-white">{stats.folderCount}</span>
                 </div>
               </div>
             </div>
@@ -1336,314 +1892,129 @@ export const FileExplorer = () => {
         )}
       </div>
 
-      {/* Status Bar */}
-      <div className="px-4 py-2 border-t border-gray-800 flex items-center justify-between text-xs text-gray-500 bg-gray-900/80">
-        <div className="flex items-center space-x-4">
-          <div className="flex items-center space-x-2">
-            <Cpu size={12} className="text-green-400" />
-            <span>
-              {getCurrentDirectoryItems()} items • {multiSelect.size} selected
-            </span>
-          </div>
-          <div className="hidden md:flex items-center space-x-2">
-            <Clock size={12} />
-            <span>Last refresh: {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-          </div>
-          {clipboard && (
-            <div className="flex items-center space-x-2 text-yellow-400">
-              <Copy size={12} />
-              <span>Clipboard: {clipboard.node.name}</span>
-            </div>
-          )}
-        </div>
-        
-        <div className="flex items-center space-x-4">
-          <div className="hidden sm:flex items-center space-x-2">
-            <button
-              onClick={() => selectedNode && handleOpenInTerminal(selectedNode)}
-              disabled={!selectedNode || selectedNode.type !== 'directory'}
-              className="flex items-center space-x-1 text-gray-400 hover:text-white disabled:opacity-30"
-              title="Open in Terminal"
-            >
-              <Terminal size={12} />
-              <span>Open in Terminal</span>
-            </button>
-            <button
-              onClick={() => setShowInfoPanel(!showInfoPanel)}
-              className="flex items-center space-x-1 text-gray-400 hover:text-white"
-              title="Toggle Info Panel"
-            >
-              <Info size={12} />
-              <span>Info</span>
-            </button>
-          </div>
-          <div className="text-xs flex items-center space-x-2">
-            <span className="text-green-400 animate-pulse">●</span>
-            <span>Ready</span>
-            <span className="mx-2">•</span>
-            <span className="text-blue-400">HENU OS</span>
-            <span className="mx-2">•</span>
-            <span className="text-gray-600">v2.0</span>
-          </div>
-        </div>
-      </div>
-
       {/* Hidden file input for upload */}
       <input
         type="file"
         ref={fileInputRef}
-        onChange={handleFileUpload}
+        onChange={handleUploadFiles}
         multiple
         className="hidden"
       />
 
-      {/* Upload Dialog */}
-      {showUploadDialog && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
-          <div className="bg-gray-900 border border-gray-700 rounded-lg p-6 max-w-md w-full">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg text-gray-300">Upload Files</h3>
-              <button
-                onClick={() => setShowUploadDialog(false)}
-                className="text-gray-500 hover:text-gray-300"
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <div className="mb-6">
-              <div className="border-2 border-dashed border-gray-700 rounded-lg p-8 text-center hover:border-blue-500 transition-colors">
-                <Upload size={48} className="mx-auto mb-4 text-gray-600" />
-                <div className="text-gray-300 mb-2">Drop files here or click to browse</div>
-                <div className="text-sm text-gray-500">Supports multiple files</div>
-              </div>
-            </div>
-            <div className="flex justify-end space-x-2">
-              <button
-                onClick={() => setShowUploadDialog(false)}
-                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-gray-300"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-lg text-white"
-              >
-                Browse Files
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Context Menu */}
-      {showContextMenu && contextNodeId && (
+      {showContextMenu && contextNodeId && createPortal(
         <div
-          className="fixed z-50 bg-gray-900 border border-gray-700 rounded-lg shadow-lg py-1 min-w-48 backdrop-blur-sm"
-          style={{ 
-            left: Math.min(contextMenuPos.x, window.innerWidth - 250),
-            top: Math.min(contextMenuPos.y, window.innerHeight - 400)
+          className="fixed z-[9999] bg-gray-900 border border-gray-700 rounded-lg shadow-lg py-1 min-w-48 backdrop-blur-sm max-h-[70vh] overflow-y-auto"
+          style={{
+            left: Math.min(contextMenuPos.x, window.innerWidth - 200),
+            top: Math.min(contextMenuPos.y, window.innerHeight - 300)
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          {multiSelect.size <= 1 ? (
-            <>
-              <button
-                onClick={handleCreateHere}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center justify-between group"
-              >
-                <div className="flex items-center space-x-2">
-                  <Plus size={14} className="text-blue-400" />
-                  <span>New File Here</span>
+          {(() => {
+            const node = findNodeById(contextNodeId);
+            if (!node) return null;
+            const nodeSize = node.type === 'file' ? (node.size || 0) : getFolderSize(node);
+            
+            return (
+              <>
+                <div className="px-4 py-2 border-b border-gray-800">
+                  <div className="flex items-center space-x-2">
+                    <div className="p-1 bg-gray-800/50 rounded">
+                      {node.type === 'directory' ? (
+                        <FolderIcon size={14} className="text-red-400" />
+                      ) : (
+                        getFileIcon(node.name)
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium text-white truncate">{node.name}</div>
+                      <div className="text-xs text-gray-400">
+                        {node.type === 'file' ? 'File' : 'Folder'} • {formatFileSize(nodeSize)}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <span className="text-xs text-gray-500 group-hover:text-gray-400">Ctrl+N</span>
-              </button>
-              
-              <button
-                onClick={handleCreateFolderHere}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2 group"
-              >
-                <FolderPlusIcon size={14} className="text-yellow-400" />
-                <span>New Folder Here</span>
-              </button>
-              
-              <div className="border-t border-gray-700 my-1"></div>
-              
-              <button
-                onClick={() => {
-                  const node = findNodeById(contextNodeId);
-                  if (node) startRename(node);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center justify-between group"
-              >
-                <div className="flex items-center space-x-2">
-                  <Edit3 size={14} className="text-yellow-400" />
-                  <span>Rename</span>
+                
+                <div className="py-1">
+                  <button
+                    onClick={() => {
+                      if (node.type === 'file') {
+                        handleOpenFile(node);
+                      } else {
+                        handleOpenFolderNode(node);
+                      }
+                      setShowContextMenu(false);
+                    }}
+                    className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 hover:text-white flex items-center space-x-2 group transition-colors duration-200 text-sm"
+                  >
+                    <ExternalLink size={12} className="text-red-400 group-hover:text-red-300" />
+                    <span>Open</span>
+                  </button>
+                  
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingNodeId(node.id);
+                      setEditingName(node.name);
+                      setShowContextMenu(false);
+                    }}
+                    className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 hover:text-white flex items-center space-x-2 group transition-colors duration-200 text-sm"
+                  >
+                    <Edit3 size={12} className="text-yellow-400 group-hover:text-yellow-300" />
+                    <span>Rename</span>
+                  </button>
+                  
+                  <div className="border-t border-gray-800 my-1"></div>
+                  
+                  <button
+                    onClick={() => {
+                      if (confirm(`Delete "${node.name}"?`)) {
+                        handleDeleteNode(node);
+                      }
+                      setShowContextMenu(false);
+                    }}
+                    className="w-full text-left px-4 py-2 hover:bg-red-500/10 text-red-400 hover:text-red-300 flex items-center space-x-2 group transition-colors duration-200 text-sm"
+                  >
+                    <Trash2 size={12} />
+                    <span>Delete</span>
+                  </button>
                 </div>
-                <span className="text-xs text-gray-500 group-hover:text-gray-400">Ctrl+R</span>
-              </button>
-              
-              <button
-                onClick={() => {
-                  const node = findNodeById(contextNodeId);
-                  if (node) handleCopyNode(node);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center justify-between group"
-              >
-                <div className="flex items-center space-x-2">
-                  <Copy size={14} className="text-blue-400" />
-                  <span>Copy</span>
-                </div>
-                <span className="text-xs text-gray-500 group-hover:text-gray-400">Ctrl+C</span>
-              </button>
-              
-              <button
-                onClick={() => {
-                  const node = findNodeById(contextNodeId);
-                  if (node) handleCutNode(node);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center justify-between group"
-              >
-                <div className="flex items-center space-x-2">
-                  <Copy size={14} className="text-orange-400" />
-                  <span>Cut</span>
-                </div>
-                <span className="text-xs text-gray-500 group-hover:text-gray-400">Ctrl+X</span>
-              </button>
-              
-              <button
-                onClick={() => {
-                  const node = findNodeById(contextNodeId);
-                  if (node) handleCopyPath(node);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2 group"
-              >
-                <Copy size={14} className="text-green-400" />
-                <span>Copy Path</span>
-              </button>
-              
-              <button
-                onClick={() => {
-                  const node = findNodeById(contextNodeId);
-                  if (node && node.type === 'file') handleDownload(node);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2 group"
-              >
-                <Download size={14} className="text-green-400" />
-                <span>Download</span>
-              </button>
-              
-              <button
-                onClick={() => {
-                  const node = findNodeById(contextNodeId);
-                  if (node) handleOpenInTerminal(node);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2 group"
-              >
-                <Terminal size={14} className="text-cyan-400" />
-                <span>Open in Terminal</span>
-              </button>
-              
-              <button
-                onClick={() => {
-                  const node = findNodeById(contextNodeId);
-                  if (node) handleFavorite(node);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2 group"
-              >
-                <Heart size={14} className={findNodeById(contextNodeId)?.favorite ? "text-red-400 fill-red-400" : "text-gray-400"} />
-                <span>{findNodeById(contextNodeId)?.favorite ? "Remove from Favorites" : "Add to Favorites"}</span>
-              </button>
-              
-              <div className="border-t border-gray-700 my-1"></div>
-              
-              <button
-                onClick={() => {
-                  if (contextNodeId) handleDelete(contextNodeId);
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-red-900/30 text-red-400 flex items-center justify-between group"
-              >
-                <div className="flex items-center space-x-2">
-                  <Trash2 size={14} />
-                  <span>Delete</span>
-                </div>
-                <span className="text-xs text-gray-500 group-hover:text-gray-400">Ctrl+D</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="px-4 py-2 text-gray-300 text-sm border-b border-gray-800">
-                {multiSelect.size} items selected
-              </div>
-              <button
-                onClick={() => {
-                  selectedNodes.forEach(node => node && handleDelete(node.id));
-                  setMultiSelect(new Set());
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-red-900/30 text-red-400 flex items-center space-x-2"
-              >
-                <Trash2 size={14} />
-                <span>Delete All</span>
-              </button>
-              <button
-                onClick={() => {
-                  selectedNodes.forEach(node => node && handleDownload(node));
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-green-900/30 text-green-400 flex items-center space-x-2"
-              >
-                <Download size={14} />
-                <span>Download All</span>
-              </button>
-              <button
-                onClick={() => {
-                  selectedNodes.forEach(node => node && handleCopyPath(node));
-                  setShowContextMenu(false);
-                }}
-                className="w-full text-left px-4 py-2 hover:bg-gray-800 text-gray-300 flex items-center space-x-2"
-              >
-                <Copy size={14} />
-                <span>Copy All Paths</span>
-              </button>
-            </>
-          )}
-        </div>
+              </>
+            );
+          })()}
+        </div>,
+        document.body
       )}
 
-      {/* Keyboard Shortcuts Help */}
-      <div className="px-4 py-2 border-t border-gray-800 text-xs text-gray-600 bg-gray-900/90 flex items-center justify-between">
-        <div className="flex items-center space-x-6">
-          <div className="flex items-center space-x-4">
-            <span className="text-gray-400">Navigation:</span>
-            <span className="bg-gray-800 px-2 py-0.5 rounded">↑↓←→</span>
-            <span className="text-gray-400">•</span>
-            <span className="text-gray-400">Select:</span>
-            <span className="bg-gray-800 px-2 py-0.5 rounded">Ctrl+Click</span>
-            <span className="text-gray-400">•</span>
-            <span className="text-gray-400">Range:</span>
-            <span className="bg-gray-800 px-2 py-0.5 rounded">Shift+Click</span>
+      {/* Status Bar */}
+      <div className="px-2 py-1 border-t border-gray-800 bg-black/30">
+        <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center space-x-3">
+            <div className="flex items-center space-x-1 text-gray-400">
+              <FolderIcon size={12} />
+              <span>{stats.fileCount + stats.folderCount} items</span>
+              <span className="text-gray-600">•</span>
+              <span>{formatFileSize(stats.totalSize)}</span>
+            </div>
+            {multiSelect.size > 0 && (
+              <div className="flex items-center space-x-1 text-red-400">
+                <div className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse"></div>
+                <span>{multiSelect.size} selected</span>
+              </div>
+            )}
+            {activeFile && (
+              <div className="flex items-center space-x-1 text-green-400">
+                <div className="w-1.5 h-1.5 bg-green-500 rounded-full"></div>
+                <span className="truncate max-w-[100px]">{activeFile.name}</span>
+              </div>
+            )}
           </div>
-        </div>
-        <div className="flex items-center space-x-4">
-          <div className="flex items-center space-x-1">
-            <span className="bg-gray-800 px-2 py-0.5 rounded">Ctrl+F</span>
-            <span>Search</span>
-          </div>
-          <div className="flex items-center space-x-1">
-            <span className="bg-gray-800 px-2 py-0.5 rounded">Ctrl+S</span>
-            <span>Info Panel</span>
-          </div>
-          <div className="flex items-center space-x-1">
-            <span className="bg-gray-800 px-2 py-0.5 rounded">Drag & Drop</span>
-            <span>Move</span>
+          
+          <div className="flex items-center space-x-2">
+            <div className="text-xs text-gray-500">
+              {new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+            </div>
           </div>
         </div>
       </div>
@@ -1651,50 +2022,57 @@ export const FileExplorer = () => {
       <style>{`
         @keyframes slideIn {
           from {
-            transform: translateX(100%);
+            transform: translateY(20px) scale(0.95);
             opacity: 0;
           }
           to {
-            transform: translateX(0);
+            transform: translateY(0) scale(1);
             opacity: 1;
           }
         }
         
         @keyframes slideOut {
           from {
-            transform: translateX(0);
+            transform: translateY(0) scale(1);
             opacity: 1;
           }
           to {
-            transform: translateX(100%);
+            transform: translateY(20px) scale(0.95);
             opacity: 0;
           }
         }
         
         .animate-slideIn {
-          animation: slideIn 0.3s ease-out;
+          animation: slideIn 0.2s ease-out;
         }
         
         .animate-slideOut {
-          animation: slideOut 0.3s ease-in;
+          animation: slideOut 0.2s ease-in;
         }
         
         ::-webkit-scrollbar {
-          width: 8px;
-          height: 8px;
+          width: 6px;
+          height: 6px;
         }
         
         ::-webkit-scrollbar-track {
           background: rgba(0, 0, 0, 0.2);
+          border-radius: 3px;
         }
         
         ::-webkit-scrollbar-thumb {
           background: rgba(100, 100, 100, 0.5);
-          border-radius: 4px;
+          border-radius: 3px;
         }
         
         ::-webkit-scrollbar-thumb:hover {
           background: rgba(150, 150, 150, 0.5);
+        }
+        
+        /* Custom scrollbar for Firefox */
+        * {
+          scrollbar-width: thin;
+          scrollbar-color: rgba(100, 100, 100, 0.5) rgba(0, 0, 0, 0.2);
         }
       `}</style>
     </div>

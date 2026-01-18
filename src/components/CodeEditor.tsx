@@ -1,16 +1,37 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { useOS } from '../context/OSContext';
+import { useOS } from '../context/OsContext';
 import { codeRunner } from '../services/CodeRunner';
 import { 
   Code2, Save, FileText, GitBranch, Search, 
   Settings, Maximize2, Minimize2, Eye, EyeOff,
   Bold, Italic, Link, List, CheckSquare, Type,
   Play, Square, Terminal, Globe, Database, Zap,
-  Loader, ExternalLink, AlertCircle
+  Loader, ExternalLink, AlertCircle,
+  X, ChevronLeft, ChevronRight
 } from 'lucide-react';
 
 export const CodeEditor = () => {
-  const { state, updateFileContent, addTerminalCommand } = useOS();
+  const { 
+    state, 
+    updateFileContent,
+    addTerminalCommand,
+    setActiveFile,
+    setMultiSelect,
+    saveFileToDisk
+  } = useOS();
+  
+  // Local state for managing tabs and active tab
+  const [tabs, setTabs] = useState<Array<{
+    id: string;
+    name: string;
+    path: string;
+    content: string;
+    isDirty: boolean;
+    savedContent: string;
+  }>>([]);
+  
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [tabIndex, setTabIndex] = useState<number>(0);
   const [content, setContent] = useState('');
   const [cursorLine, setCursorLine] = useState(1);
   const [cursorCol, setCursorCol] = useState(1);
@@ -25,11 +46,220 @@ export const CodeEditor = () => {
   const [output, setOutput] = useState<string>('');
   const [showOutput, setShowOutput] = useState(false);
   const [isLoadingPython, setIsLoadingPython] = useState(false);
+  
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
 
-  const currentFile = state.activeFile;
+  // Get current active file from tabs
+  const getActiveTab = () => {
+    if (!activeTabId) return null;
+    return tabs.find(tab => tab.id === activeTabId);
+  };
+
+  // Open file in new tab
+  const openFileInTab = useCallback((file: any) => {
+    if (!file || file.type !== 'file') return;
+    
+    const existingTabIndex = tabs.findIndex(tab => tab.id === file.id);
+    
+    if (existingTabIndex !== -1) {
+      // Tab already exists, just activate it
+      setActiveTabId(file.id);
+      setTabIndex(existingTabIndex);
+      setContent(tabs[existingTabIndex].content);
+      setIsDirty(tabs[existingTabIndex].isDirty);
+      setWordCount(countWords(tabs[existingTabIndex].content));
+    } else {
+      // Create new tab
+      const newTab = {
+        id: file.id,
+        name: file.name,
+        path: file.path || `/${file.name}`,
+        content: file.content || '',
+        isDirty: false,
+        savedContent: file.content || ''
+      };
+      
+      setTabs(prev => [...prev, newTab]);
+      setActiveTabId(file.id);
+      setTabIndex(tabs.length);
+      setContent(file.content || '');
+      setIsDirty(false);
+      setWordCount(countWords(file.content || ''));
+    }
+    
+    // Focus the textarea
+    setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 100);
+  }, [tabs]);
+
+  // Close tab
+  const closeTab = useCallback((tabId: string, e?: React.MouseEvent) => {
+    if (e) {
+      e.stopPropagation();
+    }
+    
+    const tabIndex = tabs.findIndex(tab => tab.id === tabId);
+    if (tabIndex === -1) return;
+    
+    const tabToClose = tabs[tabIndex];
+    
+    // Check if file is dirty
+    if (tabToClose.isDirty) {
+      if (!confirm(`Save changes to ${tabToClose.name}?`)) {
+        // Discard changes
+        const updatedTabs = tabs.filter(tab => tab.id !== tabId);
+        setTabs(updatedTabs);
+        
+        // If we're closing the active tab
+        if (activeTabId === tabId) {
+          if (updatedTabs.length > 0) {
+            // Activate next tab or previous tab
+            const newIndex = Math.min(tabIndex, updatedTabs.length - 1);
+            const nextTab = updatedTabs[newIndex];
+            setActiveTabId(nextTab.id);
+            setContent(nextTab.content);
+            setIsDirty(nextTab.isDirty);
+            setWordCount(countWords(nextTab.content));
+            setActiveFile(state.fileSystem.find(f => f.id === nextTab.id) || null);
+          } else {
+            // No tabs left
+            setActiveTabId(null);
+            setContent('');
+            setIsDirty(false);
+            setActiveFile(null);
+          }
+        }
+      } else {
+        // Save changes
+        updateFileContent(tabId, tabToClose.content);
+        const updatedTabs = tabs.filter(tab => tab.id !== tabId);
+        setTabs(updatedTabs);
+        
+        // Update state similar to above
+        if (activeTabId === tabId) {
+          if (updatedTabs.length > 0) {
+            const newIndex = Math.min(tabIndex, updatedTabs.length - 1);
+            const nextTab = updatedTabs[newIndex];
+            setActiveTabId(nextTab.id);
+            setContent(nextTab.content);
+            setIsDirty(nextTab.isDirty);
+            setWordCount(countWords(nextTab.content));
+            setActiveFile(state.fileSystem.find(f => f.id === nextTab.id) || null);
+          } else {
+            setActiveTabId(null);
+            setContent('');
+            setIsDirty(false);
+            setActiveFile(null);
+          }
+        }
+      }
+    } else {
+      // File is not dirty, just close it
+      const updatedTabs = tabs.filter(tab => tab.id !== tabId);
+      setTabs(updatedTabs);
+      
+      if (activeTabId === tabId) {
+        if (updatedTabs.length > 0) {
+          const newIndex = Math.min(tabIndex, updatedTabs.length - 1);
+          const nextTab = updatedTabs[newIndex];
+          setActiveTabId(nextTab.id);
+          setContent(nextTab.content);
+          setIsDirty(nextTab.isDirty);
+          setWordCount(countWords(nextTab.content));
+          setActiveFile(state.fileSystem.find(f => f.id === nextTab.id) || null);
+        } else {
+          setActiveTabId(null);
+          setContent('');
+          setIsDirty(false);
+          setActiveFile(null);
+        }
+      }
+    }
+  }, [tabs, activeTabId, state.fileSystem, updateFileContent, setActiveFile]);
+
+  // Switch between tabs using left/right arrow keys
+  const switchTab = useCallback((direction: 'left' | 'right') => {
+    if (tabs.length <= 1 || !activeTabId) return;
+    
+    const currentIndex = tabs.findIndex(tab => tab.id === activeTabId);
+    let newIndex;
+    
+    if (direction === 'left') {
+      newIndex = currentIndex > 0 ? currentIndex - 1 : tabs.length - 1;
+    } else {
+      newIndex = currentIndex < tabs.length - 1 ? currentIndex + 1 : 0;
+    }
+    
+    const nextTab = tabs[newIndex];
+    setActiveTabId(nextTab.id);
+    setTabIndex(newIndex);
+    setContent(nextTab.content);
+    setIsDirty(nextTab.isDirty);
+    setWordCount(countWords(nextTab.content));
+    setActiveFile(state.fileSystem.find(f => f.id === nextTab.id) || null);
+  }, [tabs, activeTabId, state.fileSystem, setActiveFile]);
+
+  // Save current tab
+  const saveCurrentTab = useCallback(async () => {
+    const activeTab = getActiveTab();
+    if (!activeTab || !activeTab.isDirty) return;
+    
+    try {
+      // Update in global state
+      updateFileContent(activeTab.id, activeTab.content);
+      
+      // Try to save to disk if using File System API
+      await saveFileToDisk(activeTab.id, activeTab.content);
+      
+      // Update tab state
+      setTabs(prev => prev.map(tab => 
+        tab.id === activeTab.id 
+          ? { ...tab, isDirty: false, savedContent: tab.content }
+          : tab
+      ));
+      
+      setIsDirty(false);
+      
+      const toast = document.createElement('div');
+      toast.className = 'fixed top-4 right-4 bg-green-900 text-green-300 px-3 py-2 rounded text-sm z-50';
+      toast.textContent = `Saved: ${activeTab.name}`;
+      document.body.appendChild(toast);
+      setTimeout(() => toast.remove(), 2000);
+      
+      // Add to terminal history
+      addTerminalCommand(`save ${activeTab.name}`, 'File saved successfully');
+      
+    } catch (error) {
+      console.error('Error saving file:', error);
+      const toast = document.createElement('div');
+      toast.className = 'fixed top-4 right-4 bg-red-900 text-red-300 px-3 py-2 rounded text-sm z-50';
+      toast.textContent = `Failed to save: ${activeTab.name}`;
+      document.body.appendChild(toast);
+      setTimeout(() => toast.remove(), 2000);
+    }
+  }, [getActiveTab, updateFileContent, saveFileToDisk, addTerminalCommand]);
+
+  // Update tab content when typing
+  const updateTabContent = useCallback((tabId: string, newContent: string) => {
+    setTabs(prev => prev.map(tab => {
+      if (tab.id === tabId) {
+        const isDirty = tab.savedContent !== newContent;
+        return { ...tab, content: newContent, isDirty };
+      }
+      return tab;
+    }));
+    
+    if (tabId === activeTabId) {
+      const activeTab = getActiveTab();
+      if (activeTab) {
+        const isDirty = activeTab.savedContent !== newContent;
+        setIsDirty(isDirty);
+      }
+    }
+  }, [activeTabId, getActiveTab]);
 
   // Initialize code runner
   useEffect(() => {
@@ -37,28 +267,57 @@ export const CodeEditor = () => {
     return () => codeRunner.cleanup();
   }, []);
 
+  // Watch for file clicks and open in tabs
   useEffect(() => {
-    if (currentFile && currentFile.type === 'file') {
-      setContent(currentFile.content || '');
-      setIsDirty(false);
-      setWordCount(countWords(currentFile.content || ''));
-      setTimeout(() => {
-        textareaRef.current?.focus();
-      }, 100);
-    } else {
-      setContent('');
-      setIsDirty(false);
-      setWordCount(0);
-      setOutput('');
-      setShowOutput(false);
+    if (state.activeFile && state.activeFile.type === 'file') {
+      console.log('Opening file in editor:', state.activeFile.name);
+      openFileInTab(state.activeFile);
     }
-  }, [currentFile?.id]);
+  }, [state.activeFile, openFileInTab]);
 
+  // Handle keyboard shortcuts
   useEffect(() => {
-    if (showOutput && outputRef.current) {
-      outputRef.current.scrollTop = outputRef.current.scrollHeight;
-    }
-  }, [output, showOutput]);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Handle tab switching with Ctrl+Left/Right or Alt+Left/Right
+      if ((e.ctrlKey || e.metaKey || e.altKey) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        switchTab(e.key === 'ArrowLeft' ? 'left' : 'right');
+      }
+      
+      // Handle closing tab with Backspace when no input is focused
+      if (e.key === 'Backspace' && activeTabId && 
+          !(e.target instanceof HTMLInputElement) && 
+          !(e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault();
+        closeTab(activeTabId);
+      }
+      
+      // Handle Ctrl+S for saving
+      if ((e.ctrlKey || e.metaKey) && e.key === 's' && activeTabId) {
+        e.preventDefault();
+        saveCurrentTab();
+      }
+      
+      // Handle Ctrl+W for closing tab
+      if ((e.ctrlKey || e.metaKey) && e.key === 'w' && activeTabId) {
+        e.preventDefault();
+        closeTab(activeTabId);
+      }
+      
+      // Handle Ctrl+Tab and Ctrl+Shift+Tab for tab navigation
+      if (e.ctrlKey && e.key === 'Tab') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          switchTab('left');
+        } else {
+          switchTab('right');
+        }
+      }
+    };
+    
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTabId, closeTab, saveCurrentTab, switchTab]);
 
   const countWords = (text: string) => {
     return text.trim().split(/\s+/).filter(word => word.length > 0).length;
@@ -69,49 +328,38 @@ export const CodeEditor = () => {
     setContent(newContent);
     setWordCount(countWords(newContent));
     
-    if (currentFile && currentFile.content !== newContent) {
-      setIsDirty(true);
-    } else {
-      setIsDirty(false);
+    if (activeTabId) {
+      updateTabContent(activeTabId, newContent);
     }
   };
 
   const handleSave = () => {
-    if (currentFile) {
-      updateFileContent(currentFile.id, content);
-      setIsDirty(false);
-      
-      const toast = document.createElement('div');
-      toast.className = 'fixed top-4 right-4 bg-green-900 text-green-300 px-3 py-2 rounded text-sm z-50';
-      toast.textContent = `Saved: ${currentFile.name}`;
-      document.body.appendChild(toast);
-      setTimeout(() => toast.remove(), 2000);
-    }
+    saveCurrentTab();
   };
 
-  // Real code execution
+  // Real code execution for current tab
   const handleRunCode = useCallback(async () => {
-    if (!currentFile?.content) return;
+    const activeTab = getActiveTab();
+    if (!activeTab) return;
     
     setIsRunning(true);
     setShowOutput(true);
     
-    const ext = getFileExtension(currentFile.name);
+    const ext = getFileExtension(activeTab.name);
     let result;
     
     try {
       switch(ext) {
         case 'html':
-          result = await codeRunner.runHTML(content);
+          result = await codeRunner.runHTML(activeTab.content);
           break;
         case 'js':
         case 'jsx':
         case 'ts':
         case 'tsx':
-          result = await codeRunner.runJavaScript(content);
+          result = await codeRunner.runJavaScript(activeTab.content);
           break;
         case 'py':
-          // Load Pyodide if not loaded
           if (!(window as any).pyodide) {
             setIsLoadingPython(true);
             setOutput('Loading Python runtime (Pyodide)... This may take a moment.');
@@ -128,15 +376,14 @@ export const CodeEditor = () => {
               break;
             }
           }
-          result = await codeRunner.runPython(content);
+          result = await codeRunner.runPython(activeTab.content);
           break;
         case 'css':
-          // For CSS, create HTML preview
           const cssHtml = `
             <!DOCTYPE html>
             <html>
             <head>
-              <style>${content}</style>
+              <style>${activeTab.content}</style>
             </head>
             <body>
               <h1>CSS Preview</h1>
@@ -152,7 +399,7 @@ export const CodeEditor = () => {
           break;
         case 'json':
           try {
-            JSON.parse(content);
+            JSON.parse(activeTab.content);
             result = {
               success: true,
               output: '✅ JSON is valid',
@@ -184,10 +431,8 @@ export const CodeEditor = () => {
         return `[${timestamp}] ${result.output}${timeInfo}\n${'─'.repeat(60)}\n${prev}`;
       });
       
-      // Add to terminal history
-      addTerminalCommand(`run ${currentFile.name}`, result.output);
+      addTerminalCommand(`run ${activeTab.name}`, result.output);
       
-      // Show success toast
       const toastType = result.success ? 'bg-green-900 text-green-300' : 'bg-red-900 text-red-300';
       const toast = document.createElement('div');
       toast.className = `fixed top-4 right-4 ${toastType} px-3 py-2 rounded text-sm z-50`;
@@ -207,7 +452,7 @@ export const CodeEditor = () => {
       setIsRunning(false);
       setIsLoadingPython(false);
     }
-  }, [content, currentFile, addTerminalCommand]);
+  }, [getActiveTab, addTerminalCommand]);
 
   const getFileExtension = (filename: string): string => {
     return filename.split('.').pop()?.toLowerCase() || 'txt';
@@ -257,19 +502,19 @@ export const CodeEditor = () => {
   };
 
   const handleFormatCode = () => {
-    if (!currentFile) return;
+    const activeTab = getActiveTab();
+    if (!activeTab) return;
     
-    const ext = getFileExtension(currentFile.name);
-    let formatted = content;
+    const ext = getFileExtension(activeTab.name);
+    let formatted = activeTab.content;
     
     try {
       switch(ext) {
         case 'json':
-          formatted = JSON.stringify(JSON.parse(content), null, 2);
+          formatted = JSON.stringify(JSON.parse(activeTab.content), null, 2);
           break;
         case 'html':
-          // Simple HTML formatting
-          formatted = content
+          formatted = activeTab.content
             .replace(/>\s*</g, '>\n<')
             .replace(/</g, '\n<')
             .replace(/>/g, '>\n')
@@ -288,8 +533,7 @@ export const CodeEditor = () => {
         case 'ts':
         case 'jsx':
         case 'tsx':
-          // Basic JavaScript formatting
-          formatted = content
+          formatted = activeTab.content
             .replace(/\{/g, ' {\n')
             .replace(/\}/g, '\n}')
             .replace(/;/g, ';\n')
@@ -300,7 +544,7 @@ export const CodeEditor = () => {
             .join('\n');
           break;
         case 'css':
-          formatted = content
+          formatted = activeTab.content
             .replace(/\{/g, ' {\n  ')
             .replace(/\}/g, '\n}\n')
             .replace(/;/g, ';\n')
@@ -310,7 +554,7 @@ export const CodeEditor = () => {
             .join('\n');
           break;
         case 'py':
-          formatted = content
+          formatted = activeTab.content
             .split('\n')
             .map(line => line.trim())
             .filter(line => line)
@@ -319,17 +563,15 @@ export const CodeEditor = () => {
           break;
       }
       
+      updateTabContent(activeTab.id, formatted);
       setContent(formatted);
-      setIsDirty(true);
     } catch (error) {
       console.error('Formatting error:', error);
     }
   };
 
-  const getFileIcon = () => {
-    if (!currentFile) return '📄';
-    
-    const ext = getFileExtension(currentFile.name);
+  const getFileIcon = (filename: string) => {
+    const ext = getFileExtension(filename);
     switch(ext) {
       case 'html': return '🌐';
       case 'css': return '🎨';
@@ -351,10 +593,8 @@ export const CodeEditor = () => {
     }
   };
 
-  const getLanguageName = () => {
-    if (!currentFile) return 'Plain Text';
-    
-    const ext = getFileExtension(currentFile.name);
+  const getLanguageName = (filename: string) => {
+    const ext = getFileExtension(filename);
     switch(ext) {
       case 'js': return 'JavaScript';
       case 'ts': return 'TypeScript';
@@ -378,10 +618,8 @@ export const CodeEditor = () => {
     }
   };
 
-  const getRunTooltip = () => {
-    if (!currentFile) return 'Run Code';
-    
-    const ext = getFileExtension(currentFile.name);
+  const getRunTooltip = (filename: string) => {
+    const ext = getFileExtension(filename);
     switch(ext) {
       case 'html': return 'Open HTML in new tab';
       case 'js': case 'ts': case 'jsx': case 'tsx': return 'Run JavaScript';
@@ -406,14 +644,32 @@ export const CodeEditor = () => {
     setTimeout(() => toast.remove(), 2000);
   };
 
-  if (!currentFile || currentFile.type !== 'file') {
+  const handleTabClick = (tabId: string) => {
+    const tab = tabs.find(t => t.id === tabId);
+    if (tab) {
+      setActiveTabId(tabId);
+      setContent(tab.content);
+      setIsDirty(tab.isDirty);
+      setWordCount(countWords(tab.content));
+      setActiveFile(state.fileSystem.find(f => f.id === tabId) || null);
+    }
+  };
+
+  const activeTab = getActiveTab();
+
+  if (tabs.length === 0) {
     return (
       <div className="h-full flex items-center justify-center bg-gradient-to-b from-gray-900/90 to-black/90">
         <div className="text-center text-gray-500">
           <Code2 size={64} className="mx-auto mb-4 opacity-20 animate-pulse" />
-          <div className="font-mono text-lg mb-2">No File Selected</div>
+          <div className="font-mono text-lg mb-2">No File Open</div>
           <div className="text-sm text-gray-600 max-w-md mx-auto">
-            Click on a file in the File Explorer to start editing
+            Click on a file in the File Explorer to open it
+            <div className="mt-2 text-xs">
+              • Use Ctrl+Left/Right to switch between tabs<br/>
+              • Press Backspace to close current tab<br/>
+              • Use Ctrl+W to close tab
+            </div>
           </div>
         </div>
       </div>
@@ -422,7 +678,7 @@ export const CodeEditor = () => {
 
   const lines = content.split('\n');
   const totalLines = lines.length;
-  const fileExt = getFileExtension(currentFile.name);
+  const fileExt = activeTab ? getFileExtension(activeTab.name) : 'txt';
 
   return (
     <div 
@@ -430,23 +686,76 @@ export const CodeEditor = () => {
       onKeyDown={handleKeyDown}
       tabIndex={0}
     >
+      {/* Tabs Bar */}
+      <div className="flex border-b border-gray-800 bg-gray-900/90 overflow-x-auto">
+        {tabs.map((tab, index) => (
+          <div
+            key={tab.id}
+            className={`flex items-center px-4 py-2 border-r border-gray-800 cursor-pointer transition-all ${
+              activeTabId === tab.id
+                ? 'bg-gray-800 border-t-2 border-red-500'
+                : 'bg-gray-900/50 hover:bg-gray-800'
+            }`}
+            onClick={() => handleTabClick(tab.id)}
+          >
+            <span className="mr-2">{getFileIcon(tab.name)}</span>
+            <span className={`text-sm font-mono truncate max-w-[150px] ${
+              activeTabId === tab.id ? 'text-white' : 'text-gray-400'
+            }`}>
+              {tab.name}
+            </span>
+            {tab.isDirty && (
+              <span className="ml-2 w-2 h-2 rounded-full bg-yellow-500 animate-pulse"></span>
+            )}
+            <button
+              onClick={(e) => closeTab(tab.id, e)}
+              className="ml-2 p-1 hover:bg-gray-700 rounded text-gray-400 hover:text-white"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        ))}
+      </div>
+
       {/* Editor Header */}
       <div className="px-4 py-3 border-b border-gray-800 flex items-center justify-between bg-gray-900/90 backdrop-blur-sm">
         <div className="flex items-center space-x-3 flex-1 min-w-0">
           <div className={`w-2 h-2 rounded-full ${isDirty ? 'bg-yellow-500 animate-pulse' : 'bg-green-500'}`}></div>
-          <span className="text-2xl">{getFileIcon()}</span>
+          <span className="text-2xl">{activeTab ? getFileIcon(activeTab.name) : '📄'}</span>
           <div className="flex-1 min-w-0">
             <div className="text-gray-300 text-sm font-mono truncate flex items-center space-x-2">
-              <span>{currentFile.name}</span>
+              <span>{activeTab?.name}</span>
               {isDirty && <span className="text-yellow-500 text-xs">●</span>}
-              <span className="text-gray-600 text-xs">({getLanguageName()})</span>
+              <span className="text-gray-600 text-xs">
+                ({activeTab ? getLanguageName(activeTab.name) : 'Unknown'})
+              </span>
             </div>
             <div className="text-gray-600 text-xs font-mono mt-0.5 truncate">
-              {currentFile.path || `/${currentFile.name}`}
+              {activeTab?.path || 'Unknown path'}
             </div>
           </div>
         </div>
         <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-1 text-xs text-gray-500 mr-4">
+            <button
+              onClick={() => switchTab('left')}
+              className="p-1 hover:bg-gray-800 rounded"
+              title="Previous Tab (Ctrl+Left)"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <span>
+              {tabs.findIndex(t => t.id === activeTabId) + 1} of {tabs.length}
+            </span>
+            <button
+              onClick={() => switchTab('right')}
+              className="p-1 hover:bg-gray-800 rounded"
+              title="Next Tab (Ctrl+Right)"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+          
           {showSearch && (
             <div className="flex items-center space-x-2 bg-gray-800 px-2 py-1 rounded">
               <Search size={14} className="text-gray-400" />
@@ -485,13 +794,13 @@ export const CodeEditor = () => {
           
           <button
             onClick={handleRunCode}
-            disabled={isRunning || isLoadingPython}
+            disabled={isRunning || isLoadingPython || !activeTab}
             className={`p-2 rounded transition-colors flex items-center space-x-1 ${
               isRunning || isLoadingPython
                 ? 'bg-yellow-900/40 text-yellow-300' 
                 : 'bg-green-900/40 hover:bg-green-800/40 text-green-300 hover:text-green-200'
             }`}
-            title={`${getRunTooltip()} (Ctrl+R)`}
+            title={`${activeTab ? getRunTooltip(activeTab.name) : 'Run Code'} (Ctrl+R)`}
           >
             {isRunning || isLoadingPython ? (
               <>
@@ -731,6 +1040,9 @@ export const CodeEditor = () => {
             <span className="mx-1">•</span>
             <span className="text-blue-400">UNIX (LF)</span>
           </div>
+          <div className="text-xs text-gray-500">
+            {tabs.length} tab{tabs.length !== 1 ? 's' : ''} open
+          </div>
         </div>
       </div>
 
@@ -740,8 +1052,10 @@ export const CodeEditor = () => {
         <div><span className="text-gray-400">Ctrl+F</span> Find</div>
         <div><span className="text-gray-400">Ctrl+R</span> Run</div>
         <div><span className="text-gray-400">Ctrl+E</span> Toggle Output</div>
-        <div><span className="text-gray-400">Ctrl+Z</span> Undo</div>
-        <div><span className="text-gray-400">Ctrl+Y</span> Redo</div>
+        <div><span className="text-gray-400">Ctrl+W</span> Close Tab</div>
+        <div><span className="text-gray-400">Ctrl+Tab</span> Next Tab</div>
+        <div><span className="text-gray-400">Ctrl+Shift+Tab</span> Previous Tab</div>
+        <div><span className="text-gray-400">Backspace</span> Close Tab</div>
       </div>
     </div>
   );

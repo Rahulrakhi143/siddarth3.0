@@ -1,4 +1,24 @@
-import React, { createContext, useContext, useReducer, useState, ReactNode, useEffect } from 'react';
+import React, { createContext, useContext, useReducer, useState, ReactNode, useEffect, useCallback } from 'react';
+
+// File System Access API types
+interface FileSystemHandle {
+  kind: 'file' | 'directory';
+  name: string;
+}
+
+interface FileHandle extends FileSystemHandle {
+  kind: 'file';
+  getFile(): Promise<File>;
+  createWritable(): Promise<FileSystemWritableFileStream>;
+}
+
+interface DirectoryHandle extends FileSystemHandle {
+  kind: 'directory';
+  entries(): AsyncIterableIterator<[string, FileHandle | DirectoryHandle]>;
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<DirectoryHandle>;
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<FileHandle>;
+  removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
+}
 
 // Updated Types
 interface FileSystemNode {
@@ -17,6 +37,9 @@ interface FileSystemNode {
   pinned?: boolean;
   locked?: boolean;
   description?: string;
+  handle?: any; // FileSystem handle
+  isLoaded?: boolean;
+  mimeType?: string;
 }
 
 interface TerminalHistoryItem {
@@ -32,30 +55,45 @@ interface AIMessage {
   timestamp: Date;
 }
 
-interface OSState {
-  activeFile: FileSystemNode | null;
-  terminalHistory: TerminalHistoryItem[];
-  aiMessages: AIMessage[];
-  fileSystem: FileSystemNode[];
-  currentPath: string;
+// File Explorer State Types
+interface FileHandleStore {
+  id: string;
+  name: string;
+  path: string;
+  type: 'file' | 'directory';
+  lastOpened: string;
+  handle?: any;
 }
 
-type OSAction =
-  | { type: 'SET_ACTIVE_FILE'; payload: FileSystemNode | null }
-  | { type: 'ADD_TERMINAL_COMMAND'; payload: { command: string; output: string } }
-  | { type: 'CLEAR_TERMINAL' }
-  | { type: 'ADD_AI_MESSAGE'; payload: { role: 'user' | 'assistant'; content: string } }
-  | { type: 'CLEAR_AI_MESSAGES' }
-  | { type: 'UPDATE_FILE_SYSTEM'; payload: FileSystemNode[] }
-  | { type: 'SET_CURRENT_PATH'; payload: string }
-  | { type: 'CREATE_FILE'; payload: { name: string; content?: string; parentId?: string } }
-  | { type: 'CREATE_DIRECTORY'; payload: { name: string; parentId?: string } }
-  | { type: 'DELETE_NODE'; payload: string }
-  | { type: 'UPDATE_FILE_CONTENT'; payload: { id: string; content: string } }
-  | { type: 'UPDATE_NODE'; payload: { id: string; updates: Partial<FileSystemNode> } }
-  | { type: 'MOVE_NODE'; payload: { nodeId: string; targetParentId: string } };
+interface FileExplorerState {
+  rootDirectoryHandle: any | null;
+  directoryHandles: Map<string, any>;
+  fileHandles: Map<string, any>;
+  fileSystem: FileSystemNode[];
+  currentPath: string;
+  selectedNodeId: string | null;
+  expanded: Set<string>;
+  activeFile: FileSystemNode | null;
+  multiSelect: Set<string>;
+  recentFolders: FileHandleStore[];
+  showHidden: boolean;
+  viewMode: 'list' | 'grid';
+  sortBy: 'name' | 'type' | 'modified' | 'size';
+  sortOrder: 'asc' | 'desc';
+  filterType: 'all' | 'files' | 'folders';
+  showInfoPanel: boolean;
+}
 
-// Enhanced Initial State
+// OS State includes FileExplorerState
+interface OSState extends FileExplorerState {
+  terminalHistory: TerminalHistoryItem[];
+  aiMessages: AIMessage[];
+  sidebarCollapsed: boolean;
+  terminalCollapsed: boolean;
+  rightPanelCollapsed: boolean;
+}
+
+// Initial File System
 const initialFileSystem: FileSystemNode[] = [
   {
     id: '1',
@@ -189,20 +227,139 @@ const initialFileSystem: FileSystemNode[] = [
   },
 ];
 
-const initialState: OSState = {
-  activeFile: null,
-  terminalHistory: [],
-  aiMessages: [],
+const initialFileExplorerState: FileExplorerState = {
+  rootDirectoryHandle: null,
+  directoryHandles: new Map(),
+  fileHandles: new Map(),
   fileSystem: initialFileSystem,
   currentPath: '/home/user',
+  selectedNodeId: null,
+  expanded: new Set(['1', '2']),
+  activeFile: null,
+  multiSelect: new Set(),
+  recentFolders: [],
+  showHidden: false,
+  viewMode: 'list',
+  sortBy: 'name',
+  sortOrder: 'asc',
+  filterType: 'all',
+  showInfoPanel: true,
 };
+
+const initialState: OSState = {
+  ...initialFileExplorerState,
+  terminalHistory: [],
+  aiMessages: [],
+  sidebarCollapsed: false,
+  terminalCollapsed: false,
+  rightPanelCollapsed: false,
+};
+
+// Action Types
+type OSAction =
+  // File System Actions
+  | { type: 'SET_ROOT_DIRECTORY_HANDLE'; payload: any | null }
+  | { type: 'SET_DIRECTORY_HANDLES'; payload: Map<string, any> }
+  | { type: 'SET_FILE_HANDLES'; payload: Map<string, any> }
+  | { type: 'SET_FILE_SYSTEM'; payload: FileSystemNode[] }
+  | { type: 'UPDATE_FILE_SYSTEM'; payload: FileSystemNode[] }
+  | { type: 'SET_CURRENT_PATH'; payload: string }
+  | { type: 'SET_SELECTED_NODE'; payload: string | null }
+  | { type: 'SET_EXPANDED'; payload: Set<string> }
+  | { type: 'SET_ACTIVE_FILE'; payload: FileSystemNode | null }
+  | { type: 'SET_MULTI_SELECT'; payload: Set<string> }
+  | { type: 'ADD_RECENT_FOLDER'; payload: FileHandleStore }
+  | { type: 'SET_RECENT_FOLDERS'; payload: FileHandleStore[] }
+  | { type: 'SET_SHOW_HIDDEN'; payload: boolean }
+  | { type: 'SET_VIEW_MODE'; payload: 'list' | 'grid' }
+  | { type: 'SET_SORT_BY'; payload: 'name' | 'type' | 'modified' | 'size' }
+  | { type: 'SET_SORT_ORDER'; payload: 'asc' | 'desc' }
+  | { type: 'SET_FILTER_TYPE'; payload: 'all' | 'files' | 'folders' }
+  | { type: 'SET_SHOW_INFO_PANEL'; payload: boolean }
+  // Terminal Actions
+  | { type: 'ADD_TERMINAL_COMMAND'; payload: { command: string; output: string } }
+  | { type: 'CLEAR_TERMINAL' }
+  // AI Actions
+  | { type: 'ADD_AI_MESSAGE'; payload: { role: 'user' | 'assistant'; content: string } }
+  | { type: 'CLEAR_AI_MESSAGES' }
+  // File Operations
+  | { type: 'CREATE_FILE'; payload: { name: string; content?: string; parentId?: string } }
+  | { type: 'CREATE_DIRECTORY'; payload: { name: string; parentId?: string } }
+  | { type: 'DELETE_NODE'; payload: string }
+  | { type: 'UPDATE_FILE_CONTENT'; payload: { id: string; content: string } }
+  | { type: 'UPDATE_NODE'; payload: { id: string; updates: Partial<FileSystemNode> } }
+  | { type: 'MOVE_NODE'; payload: { nodeId: string; targetParentId: string } }
+  // Layout Actions
+  | { type: 'SET_SIDEBAR_COLLAPSED'; payload: boolean }
+  | { type: 'SET_TERMINAL_COLLAPSED'; payload: boolean }
+  | { type: 'SET_RIGHT_PANEL_COLLAPSED'; payload: boolean }
+  | { type: 'TOGGLE_EXPAND'; payload: string }
+  | { type: 'TOGGLE_MULTI_SELECT'; payload: string };
 
 // Enhanced Reducer
 const osReducer = (state: OSState, action: OSAction): OSState => {
   switch (action.type) {
+    // File System Actions
+    case 'SET_ROOT_DIRECTORY_HANDLE':
+      return { ...state, rootDirectoryHandle: action.payload };
+    
+    case 'SET_DIRECTORY_HANDLES':
+      return { ...state, directoryHandles: action.payload };
+    
+    case 'SET_FILE_HANDLES':
+      return { ...state, fileHandles: action.payload };
+    
+    case 'SET_FILE_SYSTEM':
+      return { ...state, fileSystem: action.payload };
+    
+    case 'UPDATE_FILE_SYSTEM':
+      return { ...state, fileSystem: action.payload };
+    
+    case 'SET_CURRENT_PATH':
+      return { ...state, currentPath: action.payload };
+    
+    case 'SET_SELECTED_NODE':
+      return { ...state, selectedNodeId: action.payload };
+    
+    case 'SET_EXPANDED':
+      return { ...state, expanded: action.payload };
+    
     case 'SET_ACTIVE_FILE':
       return { ...state, activeFile: action.payload };
     
+    case 'SET_MULTI_SELECT':
+      return { ...state, multiSelect: action.payload };
+    
+    case 'ADD_RECENT_FOLDER': {
+      const updatedRecent = [
+        action.payload,
+        ...state.recentFolders.filter(f => f.id !== action.payload.id).slice(0, 4)
+      ];
+      return { ...state, recentFolders: updatedRecent };
+    }
+    
+    case 'SET_RECENT_FOLDERS':
+      return { ...state, recentFolders: action.payload };
+    
+    case 'SET_SHOW_HIDDEN':
+      return { ...state, showHidden: action.payload };
+    
+    case 'SET_VIEW_MODE':
+      return { ...state, viewMode: action.payload };
+    
+    case 'SET_SORT_BY':
+      return { ...state, sortBy: action.payload };
+    
+    case 'SET_SORT_ORDER':
+      return { ...state, sortOrder: action.payload };
+    
+    case 'SET_FILTER_TYPE':
+      return { ...state, filterType: action.payload };
+    
+    case 'SET_SHOW_INFO_PANEL':
+      return { ...state, showInfoPanel: action.payload };
+    
+    // Terminal Actions
     case 'ADD_TERMINAL_COMMAND':
       return {
         ...state,
@@ -219,6 +376,7 @@ const osReducer = (state: OSState, action: OSAction): OSState => {
     case 'CLEAR_TERMINAL':
       return { ...state, terminalHistory: [] };
     
+    // AI Actions
     case 'ADD_AI_MESSAGE':
       return {
         ...state,
@@ -236,12 +394,7 @@ const osReducer = (state: OSState, action: OSAction): OSState => {
     case 'CLEAR_AI_MESSAGES':
       return { ...state, aiMessages: [] };
     
-    case 'UPDATE_FILE_SYSTEM':
-      return { ...state, fileSystem: action.payload };
-    
-    case 'SET_CURRENT_PATH':
-      return { ...state, currentPath: action.payload };
-    
+    // File Operations
     case 'CREATE_FILE': {
       const newFile: FileSystemNode = {
         id: Date.now().toString(),
@@ -282,7 +435,6 @@ const osReducer = (state: OSState, action: OSAction): OSState => {
         fileSystem: updateFileSystem(state.fileSystem),
       };
     }
-    
     
     case 'CREATE_DIRECTORY': {
       const newDir: FileSystemNode = {
@@ -339,6 +491,7 @@ const osReducer = (state: OSState, action: OSAction): OSState => {
         ...state,
         fileSystem: deleteNodeRecursive(state.fileSystem),
         activeFile: state.activeFile?.id === action.payload ? null : state.activeFile,
+        selectedNodeId: state.selectedNodeId === action.payload ? null : state.selectedNodeId,
       };
     }
     
@@ -470,6 +623,36 @@ const osReducer = (state: OSState, action: OSAction): OSState => {
       };
     }
     
+    // Layout Actions
+    case 'SET_SIDEBAR_COLLAPSED':
+      return { ...state, sidebarCollapsed: action.payload };
+    
+    case 'SET_TERMINAL_COLLAPSED':
+      return { ...state, terminalCollapsed: action.payload };
+    
+    case 'SET_RIGHT_PANEL_COLLAPSED':
+      return { ...state, rightPanelCollapsed: action.payload };
+    
+    case 'TOGGLE_EXPAND': {
+      const next = new Set(state.expanded);
+      if (next.has(action.payload)) {
+        next.delete(action.payload);
+      } else {
+        next.add(action.payload);
+      }
+      return { ...state, expanded: next };
+    }
+    
+    case 'TOGGLE_MULTI_SELECT': {
+      const next = new Set(state.multiSelect);
+      if (next.has(action.payload)) {
+        next.delete(action.payload);
+      } else {
+        next.add(action.payload);
+      }
+      return { ...state, multiSelect: next };
+    }
+    
     default:
       return state;
   }
@@ -479,27 +662,58 @@ const osReducer = (state: OSState, action: OSAction): OSState => {
 interface OSContextType {
   state: OSState;
   dispatch: React.Dispatch<OSAction>;
+  // File Explorer Methods
+  setRootDirectoryHandle: (handle: any | null) => void;
+  setDirectoryHandles: (handles: Map<string, any>) => void;
+  setFileHandles: (handles: Map<string, any>) => void;
+  setFileSystem: (fileSystem: FileSystemNode[]) => void;
+  setCurrentPath: (path: string) => void;
+  setSelectedNodeId: (nodeId: string | null) => void;
+  setExpanded: (expanded: Set<string>) => void;
+  setActiveFile: (file: FileSystemNode | null) => void;
+  setMultiSelect: (multiSelect: Set<string>) => void;
+  addRecentFolder: (folder: FileHandleStore) => void;
+  setRecentFolders: (folders: FileHandleStore[]) => void;
+  setShowHidden: (show: boolean) => void;
+  setViewMode: (mode: 'list' | 'grid') => void;
+  setSortBy: (sortBy: 'name' | 'type' | 'modified' | 'size') => void;
+  setSortOrder: (order: 'asc' | 'desc') => void;
+  setFilterType: (type: 'all' | 'files' | 'folders') => void;
+  setShowInfoPanel: (show: boolean) => void;
+  toggleExpand: (id: string) => void;
+  toggleMultiSelect: (id: string) => void;
+  // Terminal Methods
   addTerminalCommand: (command: string, output: string) => void;
   clearTerminal: () => void;
+  // AI Methods
   addAIMessage: (role: 'user' | 'assistant', content: string) => void;
   clearAIMessages: () => void;
-  setActiveFile: (file: FileSystemNode | null) => void;
-  updateFileSystem: (fileSystem: FileSystemNode[]) => void;
-  setCurrentPath: (path: string) => void;
-  executeCommand: (command: string) => void;
-  openFile: (filename: string) => void;
-  updateFileContent: (id: string, content: string) => void;
+  // File Operations
   createFile: (name: string, content?: string, parentId?: string) => void;
   createDirectory: (name: string, parentId?: string) => void;
   deleteNode: (id: string) => void;
-  getNodeByPath: (path: string) => FileSystemNode | null;
-  getFileTree: () => FileSystemNode[];
+  updateFileContent: (id: string, content: string) => void;
   updateNode: (id: string, updates: Partial<FileSystemNode>) => void;
   moveNode: (nodeId: string, targetParentId: string) => void;
+  // Helper Methods
   findNodeById: (id: string) => FileSystemNode | null;
+  getNodeByPath: (path: string) => FileSystemNode | null;
+  getFileTree: () => FileSystemNode[];
   getParentNode: (id: string) => FileSystemNode | null;
   listDirectory: (path?: string) => FileSystemNode[];
   getCurrentDirectory: () => FileSystemNode | null;
+  // Layout Methods
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  setTerminalCollapsed: (collapsed: boolean) => void;
+  setRightPanelCollapsed: (collapsed: boolean) => void;
+  // Additional Helpers
+  formatFileSize: (bytes: number) => string;
+  getFileIcon: (filename: string) => React.ReactNode;
+  // NEW: File handling methods
+  openFileInEditor: (file: FileSystemNode) => void;
+  saveFileContent: (id: string, content: string) => Promise<boolean>;
+  // NEW: Show toast
+  showToast: (message: string, type: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
 const OSContext = createContext<OSContextType | undefined>(undefined);
@@ -508,7 +722,171 @@ const OSContext = createContext<OSContextType | undefined>(undefined);
 export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [state, dispatch] = useReducer(osReducer, initialState);
 
-  // Helper functions
+  // Helper function to format file sizes
+  const formatFileSize = (bytes: number): string => {
+    if (bytes === 0) return '0 Bytes';
+    const k = 1024;
+    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  };
+
+  // Helper function to get file icon
+  const getFileIcon = (filename: string): React.ReactNode => {
+    const ext = filename.split('.').pop()?.toLowerCase();
+    // This is a simplified version - you can expand this based on your icon library
+    return null;
+  };
+
+  // Show toast function
+  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' | 'warning') => {
+    const toast = document.createElement('div');
+    toast.className = `fixed top-4 right-4 bg-gray-900 border border-gray-700 px-4 py-2 rounded-lg text-sm z-50 shadow-2xl animate-slideIn flex items-center space-x-3`;
+    
+    const dot = document.createElement('div');
+    dot.className = 'w-2 h-2 rounded-full';
+    dot.style.backgroundColor = type === 'success' ? '#10b981' : 
+                                type === 'error' ? '#ef4444' : 
+                                type === 'warning' ? '#f59e0b' : '#3b82f6';
+    dot.style.boxShadow = `0 0 10px ${dot.style.backgroundColor}`;
+
+    toast.prepend(dot);
+    toast.textContent = ` ${message}`;
+    document.body.appendChild(toast);
+
+    setTimeout(() => {
+      toast.classList.add('animate-slideOut');
+      setTimeout(() => toast.remove(), 300);
+    }, 3000);
+  }, []);
+
+  // NEW: Open file in editor
+  const openFileInEditor = useCallback((file: FileSystemNode) => {
+    if (!file || file.type !== 'file') return;
+    
+    // Set as active file
+    dispatch({ type: 'SET_ACTIVE_FILE', payload: file });
+    
+    // Set as selected
+    dispatch({ type: 'SET_SELECTED_NODE', payload: file.id });
+    
+    // Set multi select
+    dispatch({ type: 'SET_MULTI_SELECT', payload: new Set([file.id]) });
+    
+    console.log('Opening file in editor:', file.name);
+  }, []);
+
+  // NEW: Save file content
+  const saveFileContent = useCallback(async (id: string, content: string): Promise<boolean> => {
+    try {
+      // Update in state
+      dispatch({ type: 'UPDATE_FILE_CONTENT', payload: { id, content } });
+      
+      // If using File System API, save to actual file
+      if (state.fileHandles.has(id)) {
+        const fileHandle = state.fileHandles.get(id);
+        if (fileHandle) {
+          try {
+            const writable = await fileHandle.createWritable();
+            await writable.write(content);
+            await writable.close();
+            console.log('File saved to disk:', id);
+            showToast('File saved successfully', 'success');
+          } catch (error) {
+            console.error('Error saving to file system:', error);
+            showToast('Saved locally (File System API error)', 'warning');
+          }
+        }
+      } else {
+        showToast('File saved locally', 'success');
+      }
+      
+      return true;
+    } catch (error) {
+      console.error('Error saving file:', error);
+      showToast('Failed to save file', 'error');
+      return false;
+    }
+  }, [state.fileHandles, showToast]);
+
+  // File Explorer Methods
+  const setRootDirectoryHandle = (handle: any | null) => {
+    dispatch({ type: 'SET_ROOT_DIRECTORY_HANDLE', payload: handle });
+  };
+
+  const setDirectoryHandles = (handles: Map<string, any>) => {
+    dispatch({ type: 'SET_DIRECTORY_HANDLES', payload: handles });
+  };
+
+  const setFileHandles = (handles: Map<string, any>) => {
+    dispatch({ type: 'SET_FILE_HANDLES', payload: handles });
+  };
+
+  const setFileSystem = (fileSystem: FileSystemNode[]) => {
+    dispatch({ type: 'SET_FILE_SYSTEM', payload: fileSystem });
+  };
+
+  const setCurrentPath = (path: string) => {
+    dispatch({ type: 'SET_CURRENT_PATH', payload: path });
+  };
+
+  const setSelectedNodeId = (nodeId: string | null) => {
+    dispatch({ type: 'SET_SELECTED_NODE', payload: nodeId });
+  };
+
+  const setExpanded = (expanded: Set<string>) => {
+    dispatch({ type: 'SET_EXPANDED', payload: expanded });
+  };
+
+  const setActiveFile = (file: FileSystemNode | null) => {
+    dispatch({ type: 'SET_ACTIVE_FILE', payload: file });
+  };
+
+  const setMultiSelect = (multiSelect: Set<string>) => {
+    dispatch({ type: 'SET_MULTI_SELECT', payload: multiSelect });
+  };
+
+  const addRecentFolder = (folder: FileHandleStore) => {
+    dispatch({ type: 'ADD_RECENT_FOLDER', payload: folder });
+  };
+
+  const setRecentFolders = (folders: FileHandleStore[]) => {
+    dispatch({ type: 'SET_RECENT_FOLDERS', payload: folders });
+  };
+
+  const setShowHidden = (show: boolean) => {
+    dispatch({ type: 'SET_SHOW_HIDDEN', payload: show });
+  };
+
+  const setViewMode = (mode: 'list' | 'grid') => {
+    dispatch({ type: 'SET_VIEW_MODE', payload: mode });
+  };
+
+  const setSortBy = (sortBy: 'name' | 'type' | 'modified' | 'size') => {
+    dispatch({ type: 'SET_SORT_BY', payload: sortBy });
+  };
+
+  const setSortOrder = (order: 'asc' | 'desc') => {
+    dispatch({ type: 'SET_SORT_ORDER', payload: order });
+  };
+
+  const setFilterType = (type: 'all' | 'files' | 'folders') => {
+    dispatch({ type: 'SET_FILTER_TYPE', payload: type });
+  };
+
+  const setShowInfoPanel = (show: boolean) => {
+    dispatch({ type: 'SET_SHOW_INFO_PANEL', payload: show });
+  };
+
+  const toggleExpand = (id: string) => {
+    dispatch({ type: 'TOGGLE_EXPAND', payload: id });
+  };
+
+  const toggleMultiSelect = (id: string) => {
+    dispatch({ type: 'TOGGLE_MULTI_SELECT', payload: id });
+  };
+
+  // Terminal Methods
   const addTerminalCommand = (command: string, output: string) => {
     dispatch({ type: 'ADD_TERMINAL_COMMAND', payload: { command, output } });
   };
@@ -517,6 +895,7 @@ export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     dispatch({ type: 'CLEAR_TERMINAL' });
   };
 
+  // AI Methods
   const addAIMessage = (role: 'user' | 'assistant', content: string) => {
     dispatch({ type: 'ADD_AI_MESSAGE', payload: { role, content } });
   };
@@ -525,46 +904,7 @@ export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     dispatch({ type: 'CLEAR_AI_MESSAGES' });
   };
 
-  const setActiveFile = (file: FileSystemNode | null) => {
-    dispatch({ type: 'SET_ACTIVE_FILE', payload: file });
-  };
-
-  const updateFileSystem = (fileSystem: FileSystemNode[]) => {
-    dispatch({ type: 'UPDATE_FILE_SYSTEM', payload: fileSystem });
-  };
-
-  const setCurrentPath = (path: string) => {
-    dispatch({ type: 'SET_CURRENT_PATH', payload: path });
-  };
-
-  const executeCommand = (command: string) => {
-    console.log('Executing command:', command);
-  };
-
-  const openFile = (filename: string) => {
-    const findFile = (nodes: FileSystemNode[]): FileSystemNode | null => {
-      for (const node of nodes) {
-        if (node.name === filename && node.type === 'file') {
-          return node;
-        }
-        if (node.children) {
-          const found = findFile(node.children);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-    
-    const file = findFile(state.fileSystem);
-    if (file) {
-      setActiveFile(file);
-    }
-  };
-
-  const updateFileContent = (id: string, content: string) => {
-    dispatch({ type: 'UPDATE_FILE_CONTENT', payload: { id, content } });
-  };
-
+  // File Operations
   const createFile = (name: string, content?: string, parentId?: string) => {
     dispatch({ type: 'CREATE_FILE', payload: { name, content, parentId } });
   };
@@ -577,6 +917,10 @@ export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     dispatch({ type: 'DELETE_NODE', payload: id });
   };
 
+  const updateFileContent = (id: string, content: string) => {
+    dispatch({ type: 'UPDATE_FILE_CONTENT', payload: { id, content } });
+  };
+
   const updateNode = (id: string, updates: Partial<FileSystemNode>) => {
     dispatch({ type: 'UPDATE_NODE', payload: { id, updates } });
   };
@@ -585,6 +929,7 @@ export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     dispatch({ type: 'MOVE_NODE', payload: { nodeId, targetParentId } });
   };
 
+  // Helper Methods
   const findNodeById = (id: string, nodes: FileSystemNode[] = state.fileSystem): FileSystemNode | null => {
     for (const node of nodes) {
       if (node.id === id) return node;
@@ -594,22 +939,6 @@ export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
       }
     }
     return null;
-  };
-
-  const getParentNode = (id: string): FileSystemNode | null => {
-    const findParent = (nodes: FileSystemNode[], parentId?: string): FileSystemNode | null => {
-      for (const node of nodes) {
-        if (node.id === id) {
-          return parentId ? findNodeById(parentId) : null;
-        }
-        if (node.children) {
-          const found = findParent(node.children, node.id);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-    return findParent(state.fileSystem);
   };
 
   const getNodeByPath = (path: string): FileSystemNode | null => {
@@ -644,11 +973,27 @@ export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     return currentNode;
   };
 
-  const getFileTree = () => {
+  const getFileTree = (): FileSystemNode[] => {
     const flattenNodes = (nodes: FileSystemNode[]): FileSystemNode[] => {
       return nodes.flatMap(node => [node, ...(node.children ? flattenNodes(node.children) : [])]);
     };
     return flattenNodes(state.fileSystem);
+  };
+
+  const getParentNode = (id: string): FileSystemNode | null => {
+    const findParent = (nodes: FileSystemNode[], parentId?: string): FileSystemNode | null => {
+      for (const node of nodes) {
+        if (node.id === id) {
+          return parentId ? findNodeById(parentId) : null;
+        }
+        if (node.children) {
+          const found = findParent(node.children, node.id);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    return findParent(state.fileSystem);
   };
 
   const getCurrentDirectory = (): FileSystemNode | null => {
@@ -663,31 +1008,74 @@ export const OSProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     return node.children || [];
   };
 
+  // Layout Methods
+  const setSidebarCollapsed = (collapsed: boolean) => {
+    dispatch({ type: 'SET_SIDEBAR_COLLAPSED', payload: collapsed });
+  };
+
+  const setTerminalCollapsed = (collapsed: boolean) => {
+    dispatch({ type: 'SET_TERMINAL_COLLAPSED', payload: collapsed });
+  };
+
+  const setRightPanelCollapsed = (collapsed: boolean) => {
+    dispatch({ type: 'SET_RIGHT_PANEL_COLLAPSED', payload: collapsed });
+  };
+
   // Context value
   const contextValue: OSContextType = {
     state,
     dispatch,
+    // File Explorer Methods
+    setRootDirectoryHandle,
+    setDirectoryHandles,
+    setFileHandles,
+    setFileSystem,
+    setCurrentPath,
+    setSelectedNodeId,
+    setExpanded,
+    setActiveFile,
+    setMultiSelect,
+    addRecentFolder,
+    setRecentFolders,
+    setShowHidden,
+    setViewMode,
+    setSortBy,
+    setSortOrder,
+    setFilterType,
+    setShowInfoPanel,
+    toggleExpand,
+    toggleMultiSelect,
+    // Terminal Methods
     addTerminalCommand,
     clearTerminal,
+    // AI Methods
     addAIMessage,
     clearAIMessages,
-    setActiveFile,
-    updateFileSystem,
-    setCurrentPath,
-    executeCommand,
-    openFile,
-    updateFileContent,
+    // File Operations
     createFile,
     createDirectory,
     deleteNode,
-    getNodeByPath,
-    getFileTree,
+    updateFileContent,
     updateNode,
     moveNode,
+    // Helper Methods
     findNodeById,
+    getNodeByPath,
+    getFileTree,
     getParentNode,
     listDirectory,
     getCurrentDirectory,
+    // Layout Methods
+    setSidebarCollapsed,
+    setTerminalCollapsed,
+    setRightPanelCollapsed,
+    // Additional Helpers
+    formatFileSize,
+    getFileIcon,
+    // NEW: File handling methods
+    openFileInEditor,
+    saveFileContent,
+    showToast,
   };
 
   return (

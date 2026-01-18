@@ -1,102 +1,455 @@
-import { useState, useRef, useEffect, KeyboardEvent } from 'react';
-import { useOS } from '../context/OSContext';
-import { Terminal as TerminalIcon, ChevronRight, Folder, FileText, Trash2, Plus, Search, Home, FolderOpen, File, X } from 'lucide-react';
+// ;;; terminal.tsx 
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { ChevronRight, FolderOpen, File, Palette, Terminal as TerminalIcon, Plus, X, RefreshCw, Trash2, Code, AlertCircle, CheckCircle, Play, Settings } from 'lucide-react';
 
-interface CommandSuggestion {
-  command: string;
-  description: string;
-  icon?: React.ReactNode;
+declare global {
+  interface Window {
+    electronAPI: {
+      writeToTerminal: (terminalId: string, data: string) => void;
+      executeCommand: (terminalId: string, command: string) => void;
+      clearTerminal: (terminalId: string) => void;
+      resizeTerminal: (terminalId: string, cols: number, rows: number) => void;
+      createTerminal: () => void;
+      killTerminal: (terminalId: string) => void;
+      listTerminals: () => void;
+      onTerminalData: (callback: (terminalId: string, data: string) => void) => void;
+      onTerminalExit: (callback: (terminalId: string, code: number) => void) => void;
+      onTerminalCreated: (callback: (terminalId: string) => void) => void;
+      onTerminalKilled: (callback: (terminalId: string, success: boolean) => void) => void;
+      onTerminalListResponse: (callback: (terminals: string[]) => void) => void;
+      removeTerminalListeners: () => void;
+    };
+  }
 }
 
+interface TerminalTab {
+  id: string;
+  title: string;
+  output: string[];
+  isActive: boolean;
+  currentDir: string;
+  shellType: 'cmd' | 'powershell' | 'bash' | 'zsh' | 'git-bash';
+  isReady: boolean;
+  isProcessing: boolean;
+  platform: 'windows' | 'mac' | 'linux';
+  commandHistory: string[];
+  historyIndex: number;
+  createdAt: Date;
+}
+
+interface TerminalTheme {
+  name: string;
+  background: string;
+  foreground: string;
+  border: string;
+  accent: string;
+  userColor: string;
+  pathColor: string;
+  commandColor: string;
+  cursorColor: string;
+  font: string;
+}
+
+interface Problem {
+  id: string;
+  title: string;
+  description: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  status: 'solved' | 'attempted' | 'not-started';
+  category: string;
+  testCases: TestCase[];
+}
+
+interface TestCase {
+  input: string;
+  expectedOutput: string;
+  actualOutput?: string;
+  passed?: boolean;
+}
+
+const terminalThemes: Record<string, TerminalTheme> = {
+  henu: {
+    name: 'HENU OS',
+    background: 'bg-black/40',
+    foreground: 'text-gray-300',
+    border: 'border-red-900/30',
+    accent: 'text-red-400',
+    userColor: 'text-cyan-400',
+    pathColor: 'text-yellow-400',
+    commandColor: 'text-gray-100',
+    cursorColor: 'caret-green-500',
+    font: 'font-mono'
+  },
+  matrix: {
+    name: 'Matrix',
+    background: 'bg-black/90',
+    foreground: 'text-green-500',
+    border: 'border-green-900/50',
+    accent: 'text-green-400',
+    userColor: 'text-green-600',
+    pathColor: 'text-green-400',
+    commandColor: 'text-green-300',
+    cursorColor: 'caret-green-400',
+    font: 'font-mono'
+  },
+  cyberpunk: {
+    name: 'Cyberpunk',
+    background: 'bg-indigo-950/80',
+    foreground: 'text-pink-300',
+    border: 'border-yellow-500/30',
+    accent: 'text-yellow-400',
+    userColor: 'text-purple-400',
+    pathColor: 'text-cyan-400',
+    commandColor: 'text-white',
+    cursorColor: 'caret-yellow-400',
+    font: 'font-mono'
+  },
+  nord: {
+    name: 'Nord',
+    background: 'bg-[#2E3440]/90',
+    foreground: 'text-[#D8DEE9]',
+    border: 'border-[#4C566A]',
+    accent: 'text-[#88C0D0]',
+    userColor: 'text-[#81A1C1]',
+    pathColor: 'text-[#A3BE8C]',
+    commandColor: 'text-[#ECEFF4]',
+    cursorColor: 'caret-[#88C0D0]',
+    font: 'font-mono'
+  },
+  sunset: {
+    name: 'Sunset',
+    background: 'bg-orange-950/70',
+    foreground: 'text-orange-100',
+    border: 'border-orange-500/20',
+    accent: 'text-orange-400',
+    userColor: 'text-red-400',
+    pathColor: 'text-yellow-400',
+    commandColor: 'text-white',
+    cursorColor: 'caret-red-500',
+    font: 'font-mono'
+  }
+};
+
 export const Terminal = () => {
-  const { 
-    state, 
-    addTerminalCommand, 
-    clearTerminal,
-    createFile,
-    createDirectory,
-    deleteNode,
-    listDirectory,
-    getNodeByPath,
-    setCurrentPath,
-    updateFileContent,
-    findNodeById,
-    executeCommand: executeOSCommand
-  } = useOS();
+  // State for terminal functionality
+  const [tabs, setTabs] = useState<TerminalTab[]>([
+    {
+      id: 'terminal-1',
+      title: 'Terminal 1',
+      output: [],
+      isActive: true,
+      currentDir: 'C:\\Users\\DELL',
+      shellType: 'powershell',
+      isReady: false,
+      isProcessing: false,
+      platform: 'windows',
+      commandHistory: [],
+      historyIndex: -1,
+      createdAt: new Date()
+    }
+  ]);
   
+  // State for new UI features
+  const [activeSection, setActiveSection] = useState<'terminal' | 'output' | 'problems'>('terminal');
+  const [output, setOutput] = useState<string[]>([]);
+  const [problems, setProblems] = useState<Problem[]>([
+    {
+      id: '1',
+      title: 'Two Sum',
+      description: 'Given an array of integers nums and an integer target, return indices of the two numbers such that they add up to target.',
+      difficulty: 'easy',
+      status: 'not-started',
+      category: 'Arrays',
+      testCases: [
+        { input: '[2,7,11,15], 9', expectedOutput: '[0,1]' },
+        { input: '[3,2,4], 6', expectedOutput: '[1,2]' },
+        { input: '[3,3], 6', expectedOutput: '[0,1]' }
+      ]
+    },
+    {
+      id: '2',
+      title: 'Reverse Linked List',
+      description: 'Given the head of a singly linked list, reverse the list, and return the reversed list.',
+      difficulty: 'medium',
+      status: 'attempted',
+      category: 'Linked Lists',
+      testCases: [
+        { input: '[1,2,3,4,5]', expectedOutput: '[5,4,3,2,1]' },
+        { input: '[1,2]', expectedOutput: '[2,1]' },
+        { input: '[]', expectedOutput: '[]' }
+      ]
+    },
+    {
+      id: '3',
+      title: 'Binary Tree Inorder Traversal',
+      description: 'Given the root of a binary tree, return the inorder traversal of its nodes values.',
+      difficulty: 'easy',
+      status: 'solved',
+      category: 'Trees',
+      testCases: [
+        { input: '[1,null,2,3]', expectedOutput: '[1,3,2]' },
+        { input: '[]', expectedOutput: '[]' },
+        { input: '[1]', expectedOutput: '[1]' }
+      ]
+    }
+  ]);
+  
+  const [selectedProblem, setSelectedProblem] = useState<Problem>(problems[0]);
+  const [isRunningTests, setIsRunningTests] = useState(false);
   const [input, setInput] = useState('');
+  const [platform, setPlatform] = useState<'windows' | 'mac' | 'linux'>('windows');
+  const [terminalCounter, setTerminalCounter] = useState(1);
   const [commandHistory, setCommandHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
-  const [suggestions, setSuggestions] = useState<CommandSuggestion[]>([]);
-  const [selectedSuggestion, setSelectedSuggestion] = useState(-1);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [user, setUser] = useState('henu');
-  const [host, setHost] = useState('terminal');
-  
+  const [terminalTheme, setTerminalTheme] = useState<TerminalTheme>(terminalThemes.henu);
+  const [user] = useState('henu');
+  const [host] = useState('terminal');
+
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const outputEndRef = useRef<HTMLDivElement>(null);
 
-  const commandSuggestions: CommandSuggestion[] = [
-    { command: 'help', description: 'Show all available commands' },
-    { command: 'ls', description: 'List directory contents' },
-    { command: 'cd', description: 'Change directory' },
-    { command: 'pwd', description: 'Print working directory' },
-    { command: 'cat', description: 'Display file contents' },
-    { command: 'mkdir', description: 'Create new directory' },
-    { command: 'touch', description: 'Create new file' },
-    { command: 'rm', description: 'Remove files/directories' },
-    { command: 'rmdir', description: 'Remove empty directory' },
-    { command: 'cp', description: 'Copy files/directories' },
-    { command: 'mv', description: 'Move/rename files' },
-    { command: 'clear', description: 'Clear terminal screen' },
-    { command: 'echo', description: 'Display text' },
-    { command: 'whoami', description: 'Display current user' },
-    { command: 'date', description: 'Show current date and time' },
-    { command: 'find', description: 'Search for files' },
-    { command: 'grep', description: 'Search text in files' },
-    { command: 'ps', description: 'Show running processes' },
-    { command: 'kill', description: 'Terminate process' },
-    { command: 'df', description: 'Disk space usage' },
-    { command: 'du', description: 'Directory space usage' },
-    { command: 'head', description: 'Show first lines of file' },
-    { command: 'tail', description: 'Show last lines of file' },
-    { command: 'wc', description: 'Word count' },
-    { command: 'sort', description: 'Sort lines of text' },
-    { command: 'uniq', description: 'Remove duplicate lines' },
-    { command: 'diff', description: 'Compare files' },
-    { command: 'tar', description: 'Archive files' },
-    { command: 'zip', description: 'Compress files' },
-    { command: 'unzip', description: 'Extract files' },
-    { command: 'chmod', description: 'Change file permissions' },
-    { command: 'chown', description: 'Change file owner' },
-    { command: 'history', description: 'Show command history' },
-    { command: 'alias', description: 'Create command alias' },
-    { command: 'export', description: 'Set environment variable' },
-    { command: 'env', description: 'Show environment variables' },
-    { command: 'henu', description: 'HENU OS AI tools' },
-  ];
+  const activeTab = tabs.find(tab => tab.isActive) || tabs[0];
+  const theme = terminalTheme;
 
-  const henuCommands = ['fix', 'build', 'optimize', 'explain', 'deploy', 'test', 'analyze', 'generate'];
+  useEffect(() => {
+    const userAgent = navigator.userAgent.toLowerCase();
+    if (userAgent.includes('win')) {
+      setPlatform('windows');
+      updateTab('terminal-1', { 
+        shellType: 'powershell',
+        currentDir: 'C:\\Users\\DELL',
+        platform: 'windows'
+      });
+    } else if (userAgent.includes('mac')) {
+      setPlatform('mac');
+      updateTab('terminal-1', { 
+        shellType: 'zsh',
+        currentDir: '~',
+        platform: 'mac'
+      });
+    } else {
+      setPlatform('linux');
+      updateTab('terminal-1', { 
+        shellType: 'bash',
+        currentDir: '~',
+        platform: 'linux'
+      });
+    }
+
+    initTerminal();
+
+    return () => {
+      if (window.electronAPI) {
+        window.electronAPI.removeTerminalListeners();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [state.terminalHistory]);
+  }, [activeTab?.output]);
 
   useEffect(() => {
-    if (input.trim()) {
-      const filtered = commandSuggestions.filter(cmd =>
-        cmd.command.toLowerCase().startsWith(input.toLowerCase().split(' ')[0])
-      );
-      setSuggestions(filtered);
-      setShowSuggestions(filtered.length > 0);
-      setSelectedSuggestion(-1);
-    } else {
-      setShowSuggestions(false);
-    }
-  }, [input]);
+    outputEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [output]);
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowUp') {
+  const initTerminal = () => {
+    console.log('Initializing terminal connection...');
+    
+    if (!window.electronAPI) {
+      console.error('Electron API not available');
+      addOutputToTab('terminal-1', '❌ Error: Electron API not available. Please run in Electron environment.');
+      return;
+    }
+
+    window.electronAPI.onTerminalData((terminalId: string, data: string) => {
+      const cleanedData = data.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+      addOutputToTab(terminalId, cleanedData);
+      updateTab(terminalId, { isReady: true, isProcessing: false });
+      extractCurrentDirectory(terminalId, cleanedData);
+      
+      // Add to output section
+      setOutput(prev => [...prev, cleanedData]);
+    });
+
+    window.electronAPI.onTerminalExit((terminalId: string, code: number) => {
+      addOutputToTab(terminalId, `\n[Terminal session ended with code ${code}]`);
+      updateTab(terminalId, { 
+        isReady: false,
+        isProcessing: false 
+      });
+    });
+
+    window.electronAPI.onTerminalCreated((terminalId: string) => {
+      const newTab: TerminalTab = {
+        id: terminalId,
+        title: `Terminal ${terminalCounter + 1}`,
+        output: [],
+        isActive: true,
+        currentDir: platform === 'windows' ? 'C:\\Users\\DELL' : '~',
+        shellType: platform === 'windows' ? 'powershell' : (platform === 'mac' ? 'zsh' : 'bash'),
+        isReady: false,
+        isProcessing: false,
+        platform: platform,
+        commandHistory: [],
+        historyIndex: -1,
+        createdAt: new Date()
+      };
+      
+      setTabs(prev => prev.map(tab => ({ ...tab, isActive: false })));
+      setTabs(prev => [...prev, newTab]);
+      setTerminalCounter(prev => prev + 1);
+    });
+
+    window.electronAPI.onTerminalKilled((terminalId: string, success: boolean) => {
+      console.log(`Terminal ${terminalId} killed successfully:`, success);
+    });
+
+    // Initial command
+    setTimeout(() => {
+      if (window.electronAPI) {
+        window.electronAPI.executeCommand('terminal-1', 'echo "🚀 HENU OS Terminal - Ready"');
+      }
+    }, 1000);
+  };
+
+  const addOutputToTab = (terminalId: string, data: string) => {
+    setTabs(prev => prev.map(tab => 
+      tab.id === terminalId 
+        ? { ...tab, output: [...tab.output, data] }
+        : tab
+    ));
+  };
+
+  const updateTab = (terminalId: string, updates: Partial<TerminalTab>) => {
+    setTabs(prev => prev.map(tab => 
+      tab.id === terminalId 
+        ? { ...tab, ...updates }
+        : tab
+    ));
+  };
+
+  const removeTab = (terminalId: string) => {
+    if (tabs.length <= 1) {
+      alert('Cannot close the last terminal tab');
+      return;
+    }
+    
+    setTabs(prev => {
+      const newTabs = prev.filter(tab => tab.id !== terminalId);
+      
+      if (prev.some(tab => tab.id === terminalId && tab.isActive)) {
+        const nextTab = newTabs[0];
+        if (nextTab) {
+          newTabs[0].isActive = true;
+        }
+      }
+      
+      return newTabs;
+    });
+    
+    if (window.electronAPI) {
+      try {
+        window.electronAPI.killTerminal(terminalId);
+      } catch (error) {
+        console.error('Error killing terminal:', error);
+      }
+    }
+    
+    setTimeout(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+      }
+    }, 50);
+  };
+
+  const extractCurrentDirectory = (terminalId: string, data: string) => {
+    const lines = data.split('\n');
+    const lastLine = lines[lines.length - 1]?.trim();
+    
+    if (!lastLine) return;
+
+    const winCmdMatch = lastLine.match(/([A-Z]:\\.*?)>/);
+    const psMatch = lastLine.match(/PS\s+([A-Z]:\\.*?)>/);
+    const bashMatch = lastLine.match(/(?:[^@]+@[^:]+:)?([^$]+)\$/);
+
+    let newDir = platform === 'windows' ? 'C:\\Users\\DELL' : '~';
+    let newShellType: TerminalTab['shellType'] = platform === 'windows' ? 'powershell' : (platform === 'mac' ? 'zsh' : 'bash');
+
+    if (winCmdMatch && winCmdMatch[1]) {
+      newDir = winCmdMatch[1];
+      newShellType = 'cmd';
+    } else if (psMatch && psMatch[1]) {
+      newDir = psMatch[1];
+      newShellType = 'powershell';
+    } else if (bashMatch && bashMatch[1]) {
+      newDir = bashMatch[1].trim();
+      newShellType = platform === 'mac' ? 'zsh' : 'bash';
+    }
+
+    updateTab(terminalId, { currentDir: newDir, shellType: newShellType });
+  };
+
+  const handleSubmit = useCallback((e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    
+    const trimmedInput = input.trim();
+    if (!trimmedInput || !window.electronAPI || !activeTab?.isReady) {
+      return;
+    }
+
+    console.log(`Executing command in ${activeTab.id}:`, trimmedInput);
+    
+    updateTab(activeTab.id, { 
+      commandHistory: [...activeTab.commandHistory, trimmedInput],
+      historyIndex: -1
+    });
+    
+    setCommandHistory(prev => [...prev, trimmedInput].slice(-100));
+    
+    window.electronAPI.executeCommand(activeTab.id, trimmedInput);
+    updateTab(activeTab.id, { isProcessing: true });
+    
+    setInput('');
+    setHistoryIndex(-1);
+  }, [input, activeTab]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSubmit();
+    } else if (e.key === 'Escape') {
+      setInput('');
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const commands = platform === 'windows' 
+        ? ['dir', 'cd', 'cls', 'ipconfig', 'ping', 'tasklist', 'systeminfo', 'where', 'type']
+        : ['ls', 'cd', 'clear', 'pwd', 'whoami', 'date', 'ps', 'which', 'cat'];
+      
+      const current = input.trim().toLowerCase();
+      const match = commands.find(cmd => cmd.startsWith(current));
+      if (match) {
+        setInput(match + ' ');
+      }
+    } else if (e.ctrlKey && e.key === 'c') {
+      e.preventDefault();
+      if (window.electronAPI && activeTab) {
+        window.electronAPI.writeToTerminal(activeTab.id, '\x03');
+        addOutputToTab(activeTab.id, '^C');
+      }
+    } else if (e.ctrlKey && e.key === 'l') {
+      e.preventDefault();
+      handleClear();
+    } else if (e.ctrlKey && e.key === 't') {
+      e.preventDefault();
+      createNewTerminal();
+    } else if (e.ctrlKey && e.key === 'w') {
+      e.preventDefault();
+      if (activeTab) {
+        removeTab(activeTab.id);
+      }
+    } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (commandHistory.length > 0) {
         const newIndex = historyIndex < commandHistory.length - 1 ? historyIndex + 1 : 0;
@@ -114,722 +467,527 @@ export const Terminal = () => {
         setInput('');
       }
     }
-    else if (e.key === 'Tab') {
-      e.preventDefault();
-      if (suggestions.length > 0 && selectedSuggestion === -1) {
-        setInput(suggestions[0].command + ' ');
-        inputRef.current?.focus();
-      } else if (selectedSuggestion >= 0) {
-        setInput(suggestions[selectedSuggestion].command + ' ');
-        setSelectedSuggestion(-1);
+  };
+
+  const handleClear = () => {
+    if (activeTab) {
+      updateTab(activeTab.id, { output: [] });
+      if (window.electronAPI) {
+        window.electronAPI.clearTerminal(activeTab.id);
       }
-    }
-    else if (e.key === 'Escape') {
-      setShowSuggestions(false);
     }
   };
 
-  const changeDirectory = (path: string) => {
-    if (path === '~') {
-      setCurrentPath('/home/user');
-      return { success: true, message: '' };
+  const createNewTerminal = () => {
+    if (window.electronAPI) {
+      window.electronAPI.createTerminal();
     }
+  };
+
+  const switchTab = (terminalId: string) => {
+    setTabs(prev => prev.map(tab => ({
+      ...tab,
+      isActive: tab.id === terminalId
+    })));
+    setInput('');
     
-    if (path === '..') {
-      const newPath = state.currentPath.split('/').slice(0, -1).join('/') || '/';
-      setCurrentPath(newPath);
-      return { success: true, message: '' };
-    }
-    
-    if (path.startsWith('/')) {
-      const node = getNodeByPath(path);
-      if (node && node.type === 'directory') {
-        setCurrentPath(path);
-        return { success: true, message: '' };
-      } else {
-        return { success: false, message: `cd: ${path}: No such directory` };
+    setTimeout(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
       }
-    } else {
-      // Handle relative path
-      const newPath = state.currentPath === '/' ? `/${path}` : `${state.currentPath}/${path}`;
-      const node = getNodeByPath(newPath);
-      if (node && node.type === 'directory') {
-        setCurrentPath(newPath);
-        return { success: true, message: '' };
-      } else {
-        return { success: false, message: `cd: ${path}: No such directory` };
-      }
-    }
+    }, 100);
   };
 
-  const executeCommand = (cmd: string) => {
-    const parts = cmd.trim().split(' ');
-    const command = parts[0].toLowerCase();
-    const args = parts.slice(1);
-
-    let output = '';
-    let isError = false;
-
-    switch (command) {
-      case 'help':
-        output = `📋 HENU OS Terminal Commands\n${'═'.repeat(60)}\n\n`;
-        commandSuggestions.forEach((cmd, i) => {
-          output += `  ${cmd.command.padEnd(15)} ${cmd.description}`;
-          if ((i + 1) % 3 === 0) output += '\n';
-        });
-        output += `\n\n📁 File Operations: ls, cd, cat, mkdir, touch, rm, cp, mv\n`;
-        output += `🔍 Search: find, grep, locate\n`;
-        output += `⚙️  System: ps, kill, df, du, chmod, chown\n`;
-        output += `📊 Text Processing: head, tail, wc, sort, uniq, diff\n`;
-        output += `📦 Archives: tar, zip, unzip\n`;
-        output += `🤖 AI Tools: henu <fix|build|optimize|explain|deploy|test>\n`;
-        output += `\n💡 Tips: Use Tab for autocomplete, ↑/↓ for history, Ctrl+L to clear`;
-        break;
-
-      case 'ls':
-        const files = listDirectory(args[0]);
-        if (files.length === 0) {
-          output = '(empty directory)';
-        } else if (args.includes('-l') || args.includes('-la')) {
-          output = 'Permissions\tSize\tModified\t\tName\n';
-          output += '-'.repeat(70) + '\n';
-          files.forEach(f => {
-            const perm = f.type === 'directory' ? 'drwxr-xr-x' : '-rw-r--r--';
-            const size = f.size ? `${f.size} B` : '0 B';
-            const modified = f.modified ? new Date(f.modified).toLocaleDateString() : 'Unknown';
-            const icon = f.type === 'directory' ? '📁' : '📄';
-            output += `${perm}\t${size.padStart(8)}\t${modified.padEnd(15)}\t${icon} ${f.name}\n`;
-          });
-        } else if (args.includes('-a')) {
-          output = '.  ..  ';
-          files.forEach(f => {
-            output += `${f.type === 'directory' ? '📁' : '📄'} ${f.name}${' '.repeat(15 - f.name.length)}`;
-            if (files.indexOf(f) % 4 === 3) output += '\n';
-          });
-        } else {
-          files.forEach(f => {
-            output += `${f.type === 'directory' ? '📁' : '📄'} ${f.name.padEnd(20)} `;
-            if (files.indexOf(f) % 3 === 2) output += '\n';
-          });
-        }
-        break;
-
-      case 'cd':
-        if (args.length === 0) {
-          const result = changeDirectory('~');
-          if (!result.success) {
-            output = result.message;
-            isError = true;
-          }
-        } else {
-          const result = changeDirectory(args[0]);
-          if (!result.success) {
-            output = result.message;
-            isError = true;
-          }
-        }
-        break;
-
-      case 'pwd':
-        output = state.currentPath;
-        break;
-
-      case 'cat':
-        if (args.length === 0) {
-          output = 'Usage: cat <filename> [filename2 ...]';
-          isError = true;
-        } else {
-          args.forEach((arg, index) => {
-            const path = arg.startsWith('/') ? arg : `${state.currentPath}/${arg}`;
-            const node = getNodeByPath(path);
-            if (!node) {
-              output += `cat: ${arg}: No such file or directory\n`;
-              isError = true;
-            } else if (node.type !== 'file') {
-              output += `cat: ${arg}: Is a directory\n`;
-              isError = true;
-            } else {
-              output += `${index > 0 ? '\n\n' : ''}${arg}:\n${'─'.repeat(40)}\n${node.content || '(empty file)'}`;
-            }
-          });
-        }
-        break;
-
-      case 'mkdir':
-        if (args.length === 0) {
-          output = 'Usage: mkdir <directory_name>';
-          isError = true;
-        } else {
-          args.forEach(arg => {
-            try {
-              createDirectory(arg);
-              output += `Created directory: ${arg}\n`;
-            } catch (error) {
-              output += `mkdir: cannot create directory '${arg}': File exists\n`;
-              isError = true;
-            }
-          });
-        }
-        break;
-
-      case 'touch':
-        if (args.length === 0) {
-          output = 'Usage: touch <filename>';
-          isError = true;
-        } else {
-          args.forEach(arg => {
-            try {
-              createFile(arg);
-              output += `Created file: ${arg}\n`;
-            } catch (error) {
-              output += `touch: cannot create file '${arg}': File exists\n`;
-              isError = true;
-            }
-          });
-        }
-        break;
-
-      case 'rm':
-        if (args.length === 0) {
-          output = 'Usage: rm <file> or rm -r <directory>';
-          isError = true;
-        } else {
-          const recursive = args.includes('-r') || args.includes('-rf');
-          args.forEach(arg => {
-            if (arg.startsWith('-')) return;
-            const path = arg.startsWith('/') ? arg : `${state.currentPath}/${arg}`;
-            const node = getNodeByPath(path);
-            if (!node) {
-              output += `rm: cannot remove '${arg}': No such file or directory\n`;
-              isError = true;
-            } else if (node.type === 'directory' && !recursive) {
-              output += `rm: cannot remove '${arg}': Is a directory\n`;
-              output += `Use 'rm -r' to remove directories\n`;
-              isError = true;
-            } else {
-              deleteNode(node.id);
-              output += `Removed: ${arg}\n`;
-            }
-          });
-        }
-        break;
-
-      case 'rmdir':
-        if (args.length === 0) {
-          output = 'Usage: rmdir <directory_name>';
-          isError = true;
-        } else {
-          args.forEach(arg => {
-            const path = arg.startsWith('/') ? arg : `${state.currentPath}/${arg}`;
-            const node = getNodeByPath(path);
-            if (!node) {
-              output += `rmdir: failed to remove '${arg}': No such file or directory\n`;
-              isError = true;
-            } else if (node.type !== 'directory') {
-              output += `rmdir: failed to remove '${arg}': Not a directory\n`;
-              isError = true;
-            } else if (node.children && node.children.length > 0) {
-              output += `rmdir: failed to remove '${arg}': Directory not empty\n`;
-              isError = true;
-            } else {
-              deleteNode(node.id);
-              output += `Removed directory: ${arg}\n`;
-            }
-          });
-        }
-        break;
-
-      case 'cp':
-        if (args.length < 2) {
-          output = 'Usage: cp <source> <destination>';
-          isError = true;
-        } else {
-          output = 'cp: Not implemented yet';
-          isError = true;
-        }
-        break;
-
-      case 'mv':
-        if (args.length < 2) {
-          output = 'Usage: mv <source> <destination>';
-          isError = true;
-        } else {
-          output = 'mv: Not implemented yet';
-          isError = true;
-        }
-        break;
-
-      case 'clear':
-        clearTerminal();
-        addTerminalCommand(cmd, '');
-        return;
-
-      case 'echo':
-        output = args.join(' ');
-        break;
-
-      case 'whoami':
-        output = user;
-        break;
-
-      case 'date':
-        output = new Date().toLocaleString();
-        break;
-
-      case 'find':
-        if (args.length === 0) {
-          output = 'Usage: find <directory> -name "pattern"';
-          isError = true;
-        } else {
-          const pattern = args.find(arg => arg.includes('*')) || args[0];
-          output = `find: Searching for "${pattern}"\n`;
-          output += 'find: Not fully implemented yet';
-        }
-        break;
-
-      case 'grep':
-        if (args.length < 2) {
-          output = 'Usage: grep "pattern" <file>';
-          isError = true;
-        } else {
-          const pattern = args[0];
-          const filename = args[1];
-          const path = filename.startsWith('/') ? filename : `${state.currentPath}/${filename}`;
-          const node = getNodeByPath(path);
-          
-          if (!node || node.type !== 'file') {
-            output = `grep: ${filename}: No such file or directory`;
-            isError = true;
-          } else {
-            const lines = (node.content || '').split('\n');
-            const matches = lines.filter(line => line.includes(pattern));
-            output = matches.length > 0
-              ? matches.map(line => `  ${line}`).join('\n')
-              : `No matches found for "${pattern}" in ${filename}`;
-          }
-        }
-        break;
-
-      case 'head':
-        if (args.length === 0) {
-          output = 'Usage: head <file> [-n lines]';
-          isError = true;
-        } else {
-          const n = args.includes('-n') ? parseInt(args[args.indexOf('-n') + 1]) : 10;
-          const filename = args.find(arg => !arg.startsWith('-'));
-          if (!filename) {
-            output = 'No filename specified';
-            isError = true;
-          } else {
-            const path = filename.startsWith('/') ? filename : `${state.currentPath}/${filename}`;
-            const node = getNodeByPath(path);
-            if (!node || node.type !== 'file') {
-              output = `head: cannot open '${filename}' for reading: No such file`;
-              isError = true;
-            } else {
-              const lines = (node.content || '').split('\n');
-              output = lines.slice(0, n).join('\n');
-            }
-          }
-        }
-        break;
-
-      case 'tail':
-        if (args.length === 0) {
-          output = 'Usage: tail <file> [-n lines]';
-          isError = true;
-        } else {
-          const n = args.includes('-n') ? parseInt(args[args.indexOf('-n') + 1]) : 10;
-          const filename = args.find(arg => !arg.startsWith('-'));
-          if (!filename) {
-            output = 'No filename specified';
-            isError = true;
-          } else {
-            const path = filename.startsWith('/') ? filename : `${state.currentPath}/${filename}`;
-            const node = getNodeByPath(path);
-            if (!node || node.type !== 'file') {
-              output = `tail: cannot open '${filename}' for reading: No such file`;
-              isError = true;
-            } else {
-              const lines = (node.content || '').split('\n');
-              output = lines.slice(-n).join('\n');
-            }
-          }
-        }
-        break;
-
-      case 'wc':
-        if (args.length === 0) {
-          output = 'Usage: wc <file>';
-          isError = true;
-        } else {
-          const filename = args[0];
-          const path = filename.startsWith('/') ? filename : `${state.currentPath}/${filename}`;
-          const node = getNodeByPath(path);
-          if (!node || node.type !== 'file') {
-            output = `wc: ${filename}: No such file or directory`;
-            isError = true;
-          } else {
-            const content = node.content || '';
-            const lines = content.split('\n').length;
-            const words = content.split(/\s+/).filter(w => w).length;
-            const chars = content.length;
-            output = `${lines}\t${words}\t${chars}\t${filename}`;
-          }
-        }
-        break;
-
-      case 'ps':
-        output = 'PID\tTTY\tTIME\tCMD\n';
-        output += '1\ttty1\t00:00:01\tinit\n';
-        output += '123\ttty1\t00:00:15\tbash\n';
-        output += '456\ttty1\t00:01:23\tnode\n';
-        output += '789\ttty1\t00:00:05\tterminal\n';
-        break;
-
-      case 'df':
-        output = 'Filesystem\tSize\tUsed\tAvail\tUse%\tMounted on\n';
-        output += '/dev/sda1\t50G\t15G\t32G\t31%\t/\n';
-        output += 'tmpfs\t2.0G\t0\t2.0G\t0%\t/tmp\n';
-        break;
-
-      case 'du':
-        const node = getNodeByPath(state.currentPath);
-        if (node) {
-          const size = node.type === 'file' ? (node.size || 0) : 4096;
-          output = `${size}\t${state.currentPath}`;
-        } else {
-          output = `du: cannot access '${state.currentPath}': No such file or directory`;
-          isError = true;
-        }
-        break;
-
-      case 'history':
-        output = commandHistory.map((cmd, i) => `${i + 1}  ${cmd}`).join('\n');
-        break;
-
-      case 'env':
-        output = `USER=${user}\n`;
-        output += `HOME=/home/${user}\n`;
-        output += `PATH=/usr/local/bin:/usr/bin:/bin\n`;
-        output += `PWD=${state.currentPath}\n`;
-        output += `SHELL=/bin/bash\n`;
-        output += `TERM=xterm-256color\n`;
-        break;
-
-      case 'henu':
-        if (args.length === 0) {
-          output = `🤖 HENU OS AI Tools\n${'═'.repeat(40)}\n`;
-          henuCommands.forEach(cmd => {
-            output += `  henu ${cmd.padEnd(12)} `;
-            switch(cmd) {
-              case 'fix': output += 'Fix code issues and bugs'; break;
-              case 'build': output += 'Build and compile project'; break;
-              case 'optimize': output += 'Optimize code performance'; break;
-              case 'explain': output += 'Explain code functionality'; break;
-              case 'deploy': output += 'Deploy to production'; break;
-              case 'test': output += 'Run tests and generate reports'; break;
-              case 'analyze': output += 'Analyze code complexity'; break;
-              case 'generate': output += 'Generate code from specs'; break;
-            }
-            output += '\n';
-          });
-        } else if (henuCommands.includes(args[0])) {
-          output = `🤖 HENU AI: Processing "${args[0]}" command...\n`;
-          output += `⏳ Initializing AI model...\n`;
-          output += `🔍 Analyzing current context...\n`;
-          output += `💡 Generating solution...\n\n`;
-          
-          // Simulate AI response
-          setTimeout(() => {
-            let aiOutput = '';
-            switch(args[0]) {
-              case 'fix':
-                aiOutput = `✅ Code issues fixed!\n\nFixed 3 syntax errors\nAdded 2 null checks\nImproved error handling\nOptimized 2 functions`;
-                break;
-              case 'build':
-                aiOutput = `✅ Build successful!\n\nCompiled 15 files\n0 errors, 2 warnings\nBuild size: 2.3MB\nBuild time: 1.2s`;
-                break;
-              case 'optimize':
-                aiOutput = `✅ Code optimized!\n\nPerformance improved by 40%\nMemory usage reduced by 25%\nRemoved redundant code\nAdded caching layer`;
-                break;
-              default:
-                aiOutput = `✅ ${args[0].charAt(0).toUpperCase() + args[0].slice(1)} completed successfully!`;
-            }
-            addTerminalCommand(cmd, output + aiOutput);
-          }, 1500);
-          
-          addTerminalCommand(cmd, output);
-          setInput('');
-          return;
-        } else {
-          output = `Invalid henu command: ${args[0]}\nUse 'henu' for available commands`;
-          isError = true;
-        }
-        break;
-
-      case '':
-        output = '';
-        break;
-
-      default:
-        output = `Command not found: ${command}\nTry 'help' for available commands`;
-        isError = true;
-    }
-
-    if (cmd.trim() && !commandHistory.includes(cmd.trim())) {
-      setCommandHistory(prev => [...prev, cmd.trim()].slice(-100));
-    }
-    
-    addTerminalCommand(cmd, output);
-    executeOSCommand(cmd);
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedInput = input.trim();
-    if (trimmedInput) {
-      if (trimmedInput === 'clear') {
-        clearTerminal();
-      } else {
-        executeCommand(trimmedInput);
+  const reconnectTerminal = () => {
+    if (activeTab) {
+      console.log(`Reconnecting terminal ${activeTab.id}...`);
+      addOutputToTab(activeTab.id, '\n=== Reconnecting terminal... ===\n');
+      updateTab(activeTab.id, { isReady: false });
+      
+      if (window.electronAPI) {
+        window.electronAPI.executeCommand(activeTab.id, 'echo "Reconnecting..."');
       }
-      setInput('');
-      setHistoryIndex(-1);
-      setShowSuggestions(false);
     }
-  };
-
-  const handleSuggestionClick = (suggestion: CommandSuggestion) => {
-    setInput(suggestion.command + ' ');
-    setShowSuggestions(false);
-    inputRef.current?.focus();
   };
 
   const getCurrentDirectoryName = () => {
-    if (state.currentPath === '/') return '/';
-    return state.currentPath.split('/').pop() || '~';
+    if (!activeTab?.currentDir) return '~';
+    if (activeTab.currentDir === '/' || activeTab.currentDir === '~') return activeTab.currentDir;
+    
+    const parts = activeTab.currentDir.split(/[\\/]/);
+    return parts[parts.length - 1] || '~';
+  };
+
+  const runTests = () => {
+    setIsRunningTests(true);
+    
+    // Simulate test execution
+    setTimeout(() => {
+      const updatedProblems = problems.map(problem => {
+        if (problem.id === selectedProblem.id) {
+          const updatedTestCases = problem.testCases.map(testCase => ({
+            ...testCase,
+            actualOutput: `Output for ${testCase.input}`,
+            passed: Math.random() > 0.3 // Random pass/fail for demo
+          }));
+          
+          const allPassed = updatedTestCases.every(tc => tc.passed);
+          
+          return {
+            ...problem,
+            status: allPassed ? 'solved' : 'attempted',
+            testCases: updatedTestCases
+          };
+        }
+        return problem;
+      });
+      
+      setProblems(updatedProblems);
+      setSelectedProblem(updatedProblems.find(p => p.id === selectedProblem.id)!);
+      setIsRunningTests(false);
+      
+      // Add output to terminal
+      if (window.electronAPI && activeTab) {
+        window.electronAPI.executeCommand(activeTab.id, 'echo "Tests completed. Check output section for results."');
+      }
+    }, 2000);
+  };
+
+  const clearOutput = () => {
+    setOutput([]);
+  };
+
+  const getDifficultyColor = (difficulty: string) => {
+    switch (difficulty) {
+      case 'easy': return 'text-green-500';
+      case 'medium': return 'text-yellow-500';
+      case 'hard': return 'text-red-500';
+      default: return 'text-gray-500';
+    }
+  };
+
+  const getStatusColor = (status: string) => {
+    switch (status) {
+      case 'solved': return 'text-green-500 bg-green-500/10';
+      case 'attempted': return 'text-yellow-500 bg-yellow-500/10';
+      case 'not-started': return 'text-gray-500 bg-gray-500/10';
+      default: return 'text-gray-500 bg-gray-500/10';
+    }
   };
 
   return (
-    <div className="h-full flex flex-col bg-gray-950 border border-gray-800 rounded-lg overflow-hidden">
-      {/* Terminal Header */}
-      <div className="px-4 py-3 border-b border-gray-800 flex items-center justify-between bg-gray-900/90">
+    <div className={`h-full flex flex-col bg-transparent ${theme.font} text-sm`}>
+      {/* Main Header */}
+      <div className={`px-4 py-2 border-b ${theme.border} flex items-center justify-between ${theme.background}`}>
         <div className="flex items-center space-x-3">
-          <div className="flex items-center space-x-2">
-            <button 
-              onClick={() => clearTerminal()}
-              className="w-3 h-3 rounded-full bg-red-500 hover:bg-red-400 transition-colors"
-              title="Clear"
-            />
-            <div className="w-3 h-3 rounded-full bg-yellow-500"></div>
-            <div className="w-3 h-3 rounded-full bg-green-500"></div>
-          </div>
-          <div className="flex items-center space-x-2">
-            <TerminalIcon size={16} className="text-green-400" />
-            <span className="text-sm text-gray-300 font-mono">terminal</span>
-            <span className="text-xs text-gray-500">• {getCurrentDirectoryName()}</span>
-          </div>
+          <TerminalIcon size={18} className={theme.accent} />
+          <span className={`font-bold ${theme.foreground}`}>HENU OS Terminal</span>
+          <span className={`text-xs px-2 py-1 rounded border ${theme.border}`}>
+            {platform === 'windows' ? 'Windows' : platform === 'mac' ? 'macOS' : 'Linux'}
+          </span>
         </div>
-        <div className="flex items-center space-x-4">
-          <div className="text-xs text-gray-500 font-mono hidden md:block">
-            {user}@{host}:<span className="text-yellow-400">{getCurrentDirectoryName()}</span>$
-          </div>
+        
+        <div className="flex items-center space-x-2">
           <button
-            onClick={() => clearTerminal()}
-            className="text-xs text-gray-500 hover:text-gray-300 px-2 py-1 rounded bg-gray-800 hover:bg-gray-700"
+            onClick={() => {
+              const themeKeys = Object.keys(terminalThemes);
+              const currentIndex = themeKeys.indexOf(theme.name.toLowerCase().replace(' ', ''));
+              const nextTheme = themeKeys[(currentIndex + 1) % themeKeys.length];
+              setTerminalTheme(terminalThemes[nextTheme]);
+            }}
+            className={`p-1.5 rounded hover:bg-black/20 ${theme.foreground}`}
+            title="Change Theme"
           >
-            Clear
+            <Palette size={14} />
+          </button>
+          
+          <button
+            onClick={reconnectTerminal}
+            className={`p-1.5 rounded hover:bg-black/20 ${theme.foreground}`}
+            title="Reconnect Terminal"
+          >
+            <RefreshCw size={14} />
+          </button>
+          
+          <button
+            onClick={createNewTerminal}
+            className={`p-1.5 rounded hover:bg-black/20 ${theme.foreground}`}
+            title="New Terminal (Ctrl+T)"
+          >
+            <Plus size={14} />
           </button>
         </div>
       </div>
 
-      {/* Terminal Body */}
-      <div className="flex-1 overflow-auto p-4 font-mono text-sm bg-black/60">
-        {/* Welcome Message - Show only on first load */}
-        {state.terminalHistory.length === 0 && (
-          <div className="text-green-400 mb-6">
-            <div className="text-xl mb-2">🚀 HENU OS Terminal v2.0</div>
-            <div className="text-gray-400 text-sm mb-4">
-              AI-Powered Development Environment • Type <span className="text-yellow-400">'help'</span> to begin
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-              <div className="p-3 bg-gray-900/50 rounded border border-gray-800">
-                <div className="text-cyan-400 text-xs mb-1">📁 File System</div>
-                <div className="text-gray-400 text-xs">Create, edit, delete files</div>
+      {/* Navigation Tabs */}
+      <div className={`flex border-b ${theme.border} ${theme.background}`}>
+        <button
+          onClick={() => setActiveSection('terminal')}
+          className={`flex-1 py-3 flex items-center justify-center space-x-2 ${
+            activeSection === 'terminal' 
+              ? `${theme.accent} border-b-2 ${theme.accent.replace('text', 'border')}`
+              : `${theme.foreground} hover:bg-white/5`
+          }`}
+        >
+          <TerminalIcon size={16} />
+          <span>Terminal</span>
+        </button>
+        
+        <button
+          onClick={() => setActiveSection('output')}
+          className={`flex-1 py-3 flex items-center justify-center space-x-2 ${
+            activeSection === 'output' 
+              ? `${theme.accent} border-b-2 ${theme.accent.replace('text', 'border')}`
+              : `${theme.foreground} hover:bg-white/5`
+          }`}
+        >
+          <Code size={16} />
+          <span>Output</span>
+        </button>
+        
+        <button
+          onClick={() => setActiveSection('problems')}
+          className={`flex-1 py-3 flex items-center justify-center space-x-2 ${
+            activeSection === 'problems' 
+              ? `${theme.accent} border-b-2 ${theme.accent.replace('text', 'border')}`
+              : `${theme.foreground} hover:bg-white/5`
+          }`}
+        >
+          <AlertCircle size={16} />
+          <span>Problems</span>
+        </button>
+      </div>
+
+      {/* Terminal Tabs (Only show when terminal section is active) */}
+      {activeSection === 'terminal' && tabs.length > 1 && (
+        <div className={`px-4 py-1 border-b ${theme.border} flex items-center space-x-1 overflow-x-auto ${theme.background}`}>
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => switchTab(tab.id)}
+              className={`px-3 py-1 rounded flex items-center space-x-2 text-xs transition-all ${
+                tab.isActive
+                  ? `${theme.accent} bg-white/10`
+                  : `${theme.foreground} hover:bg-white/5`
+              }`}
+            >
+              <div className={`w-1.5 h-1.5 rounded-full ${tab.isReady ? 'bg-green-500' : 'bg-red-500'}`} />
+              <span>{tab.title}</span>
+              {tabs.length > 1 && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeTab(tab.id);
+                  }}
+                  className="p-0.5 rounded hover:bg-white/10"
+                >
+                  <X size={10} />
+                </button>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 overflow-hidden">
+        {/* Terminal Section */}
+        {activeSection === 'terminal' && (
+          <div className={`h-full flex flex-col ${theme.background}`}>
+            {/* Terminal Body */}
+            <div className={`flex-1 overflow-auto p-4`}>
+              {/* Welcome Message */}
+              {activeTab?.output.length === 0 && (
+                <div className="text-green-400 mb-6">
+                  <div className="text-xl mb-2">🚀 HENU Terminal v2.0</div>
+                  <div className="text-gray-400 text-sm mb-4">
+                    AI-Powered Development Environment • Type <span className="text-yellow-400">'help'</span> to begin
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                    <div className={`p-3 rounded border ${theme.border}`}>
+                      <div className="text-cyan-400 text-xs mb-1">📁 File System</div>
+                      <div className="text-gray-400 text-xs">Create, edit, delete files</div>
+                    </div>
+                    <div className={`p-3 rounded border ${theme.border}`}>
+                      <div className="text-purple-400 text-xs mb-1">🤖 AI Tools</div>
+                      <div className="text-gray-400 text-xs">Code analysis & generation</div>
+                    </div>
+                    <div className={`p-3 rounded border ${theme.border}`}>
+                      <div className="text-yellow-400 text-xs mb-1">⚡ Quick Access</div>
+                      <div className="text-gray-400 text-xs">Tab autocomplete, History</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Terminal Output */}
+              <div className="space-y-4">
+                {activeTab?.output.map((line, i) => (
+                  <div key={i} className="whitespace-pre-wrap break-all">
+                    <span className={theme.foreground}>{line}</span>
+                  </div>
+                ))}
+                
+                {/* Processing Indicator */}
+                {activeTab?.isProcessing && (
+                  <div className="flex items-center gap-2">
+                    <div className="flex space-x-1">
+                      <div className={`w-1.5 h-1.5 rounded-full ${theme.accent} animate-bounce`}></div>
+                      <div className={`w-1.5 h-1.5 rounded-full ${theme.accent} animate-bounce`} style={{ animationDelay: '0.1s' }}></div>
+                      <div className={`w-1.5 h-1.5 rounded-full ${theme.accent} animate-bounce`} style={{ animationDelay: '0.2s' }}></div>
+                    </div>
+                    <span className={theme.foreground}>Processing command...</span>
+                  </div>
+                )}
               </div>
-              <div className="p-3 bg-gray-900/50 rounded border border-gray-800">
-                <div className="text-purple-400 text-xs mb-1">🤖 AI Tools</div>
-                <div className="text-gray-400 text-xs">Code analysis & generation</div>
+
+              {/* Input Area */}
+              <div className="mt-4">
+                <div className="flex items-start space-x-2 mb-2">
+                  <div className={`flex items-center space-x-2 ${theme.userColor} flex-shrink-0 pt-1`}>
+                    <ChevronRight size={14} />
+                    <span className="font-bold">{user}</span>
+                    <span className="text-gray-500">@</span>
+                    <span className="font-bold">{host}</span>
+                    <span className="text-gray-500">:</span>
+                    <span className={theme.pathColor}>{getCurrentDirectoryName()}</span>
+                    <span className="text-gray-500">$</span>
+                  </div>
+
+                  <form onSubmit={handleSubmit} className="flex-1 relative min-w-0">
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      value={input}
+                      onChange={(e) => setInput(e.target.value)}
+                      onKeyDown={handleKeyDown}
+                      className={`w-full bg-transparent ${theme.commandColor} focus:outline-none ${theme.cursorColor} placeholder-gray-600`}
+                      placeholder={activeTab?.isReady ? "Type command here..." : "Connecting..."}
+                      disabled={!activeTab?.isReady}
+                      autoFocus
+                      spellCheck={false}
+                    />
+                  </form>
+                </div>
               </div>
-              <div className="p-3 bg-gray-900/50 rounded border border-gray-800">
-                <div className="text-yellow-400 text-xs mb-1">⚡ Quick Access</div>
-                <div className="text-gray-400 text-xs">Tab autocomplete, History</div>
-              </div>
+
+              <div ref={terminalEndRef} />
             </div>
           </div>
         )}
 
-        {/* Command History */}
-        <div className="space-y-4">
-          {state.terminalHistory.map((item, i) => (
-            <div key={i} className="mb-3 group">
-              <div className="flex items-center space-x-2 mb-1">
-                <div className="flex items-center space-x-2 text-cyan-400 flex-shrink-0">
-                  <ChevronRight size={12} />
-                  <span className="font-bold">{user}</span>
-                  <span className="text-gray-500">@</span>
-                  <span className="font-bold">{host}</span>
-                  <span className="text-gray-500">:</span>
-                  <span className="text-yellow-400">{getCurrentDirectoryName()}</span>
-                  <span className="text-gray-500">$</span>
-                </div>
-                <span className="text-gray-300 break-all">{item.command}</span>
-                <button 
-                  onClick={() => {
-                    setInput(item.command);
-                    inputRef.current?.focus();
-                  }}
-                  className="opacity-0 group-hover:opacity-100 text-xs text-gray-500 hover:text-gray-300 ml-2 flex-shrink-0"
-                  title="Reuse command"
+        {/* Output Section */}
+        {activeSection === 'output' && (
+          <div className={`h-full flex flex-col ${theme.background}`}>
+            <div className="px-4 py-3 border-b ${theme.border} flex items-center justify-between">
+              <div className="flex items-center space-x-3">
+                <Code size={16} className={theme.accent} />
+                <span className={theme.foreground}>Program Output</span>
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  onClick={clearOutput}
+                  className={`px-3 py-1 text-xs rounded border ${theme.border} ${theme.foreground} hover:bg-white/5`}
                 >
-                  ↩
+                  Clear Output
+                </button>
+                <button
+                  onClick={() => {
+                    if (window.electronAPI && activeTab) {
+                      window.electronAPI.executeCommand(activeTab.id, 'echo "Running tests..."');
+                    }
+                  }}
+                  className={`px-3 py-1 text-xs rounded bg-green-600 text-white hover:bg-green-700`}
+                >
+                  Run Tests
                 </button>
               </div>
-              {item.output && (
-                <div className={`ml-8 mt-1 whitespace-pre-wrap break-words ${item.output.includes('not found') || item.output.includes('Usage:') || item.output.includes('Invalid') || item.output.includes('cannot') ? 'text-red-400' : 'text-gray-300'}`}>
-                  {item.output}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-
-        {/* Input Area */}
-        <div className="mt-4 relative">
-          <div className="flex items-start space-x-2 mb-2">
-            <div className="flex items-center space-x-2 text-cyan-400 flex-shrink-0 pt-1">
-              <ChevronRight size={14} />
-              <span className="font-bold">{user}</span>
-              <span className="text-gray-500">@</span>
-              <span className="font-bold">{host}</span>
-              <span className="text-gray-500">:</span>
-              <span className="text-yellow-400">{getCurrentDirectoryName()}</span>
-              <span className="text-gray-500">$</span>
             </div>
             
-            <form onSubmit={handleSubmit} className="flex-1 relative min-w-0">
-              <input
-                ref={inputRef}
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={handleKeyDown}
-                className="w-full bg-transparent text-gray-100 focus:outline-none caret-green-500 placeholder-gray-600"
-                placeholder="Type command here..."
-                autoFocus
-                spellCheck={false}
-              />
-              
-              {/* Suggestions Dropdown */}
-              {showSuggestions && suggestions.length > 0 && (
-                <div className="absolute top-full left-0 right-0 mt-1 bg-gray-900 border border-gray-800 rounded-md shadow-lg z-10 max-h-60 overflow-y-auto">
-                  {suggestions.map((suggestion, index) => (
-                    <button
-                      key={suggestion.command}
-                      type="button"
-                      onClick={() => handleSuggestionClick(suggestion)}
-                      className={`w-full text-left px-3 py-2 hover:bg-gray-800 flex items-center justify-between ${
-                        index === selectedSuggestion ? 'bg-gray-800' : ''
-                      }`}
-                      onMouseEnter={() => setSelectedSuggestion(index)}
-                    >
-                      <div className="flex items-center space-x-3 min-w-0">
-                        <div className="w-6 h-6 rounded bg-blue-900/30 flex items-center justify-center flex-shrink-0">
-                          <ChevronRight size={12} className="text-blue-400" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-gray-100 truncate">{suggestion.command}</div>
-                          <div className="text-xs text-gray-500 truncate">{suggestion.description}</div>
-                        </div>
-                      </div>
-                      <div className="text-xs text-gray-600 flex-shrink-0">Tab ↵</div>
-                    </button>
+            <div className="flex-1 overflow-auto p-4">
+              {output.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-gray-500">
+                  <div className="text-center">
+                    <Code size={48} className="mx-auto mb-4 opacity-20" />
+                    <p>No output yet. Run a program or execute commands in the terminal.</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {output.map((line, i) => (
+                    <div key={i} className="whitespace-pre-wrap break-all font-mono">
+                      <span className={line.includes('ERROR') || line.includes('error') || line.includes('Error') 
+                        ? 'text-red-400' 
+                        : line.includes('WARNING') || line.includes('warning') || line.includes('Warning')
+                        ? 'text-yellow-400'
+                        : 'text-gray-300'
+                      }>
+                        {line}
+                      </span>
+                    </div>
                   ))}
+                  <div ref={outputEndRef} />
                 </div>
               )}
-            </form>
+            </div>
           </div>
+        )}
 
-          {/* Quick Commands */}
-          <div className="flex flex-wrap gap-2 mt-4">
-            <button
-              onClick={() => setInput('ls -la')}
-              className="px-3 py-1 text-xs bg-gray-800 hover:bg-gray-700 rounded-md text-gray-300 flex items-center space-x-1"
-            >
-              <Folder size={12} />
-              <span>ls -la</span>
-            </button>
-            <button
-              onClick={() => setInput('cd ~')}
-              className="px-3 py-1 text-xs bg-gray-800 hover:bg-gray-700 rounded-md text-gray-300 flex items-center space-x-1"
-            >
-              <Home size={12} />
-              <span>cd ~</span>
-            </button>
-            <button
-              onClick={() => setInput('henu fix')}
-              className="px-3 py-1 text-xs bg-purple-900/30 hover:bg-purple-900/50 rounded-md text-purple-300 flex items-center space-x-1"
-            >
-              <TerminalIcon size={12} />
-              <span>henu fix</span>
-            </button>
-            <button
-              onClick={() => setInput('ps')}
-              className="px-3 py-1 text-xs bg-gray-800 hover:bg-gray-700 rounded-md text-gray-300"
-            >
-              ps
-            </button>
-            <button
-              onClick={() => setInput('df -h')}
-              className="px-3 py-1 text-xs bg-gray-800 hover:bg-gray-700 rounded-md text-gray-300"
-            >
-              df
-            </button>
-            <button
-              onClick={() => setInput('history')}
-              className="px-3 py-1 text-xs bg-gray-800 hover:bg-gray-700 rounded-md text-gray-300"
-            >
-              history
-            </button>
+        {/* Problems Section */}
+        {activeSection === 'problems' && (
+          <div className="h-full flex">
+            {/* Problems List */}
+            <div className={`w-1/3 border-r ${theme.border} flex flex-col ${theme.background}`}>
+              <div className="px-4 py-3 border-b ${theme.border}">
+                <h3 className={`font-bold ${theme.foreground}`}>Coding Problems</h3>
+                <p className="text-xs text-gray-500 mt-1">Select a problem to view details</p>
+              </div>
+              
+              <div className="flex-1 overflow-auto">
+                {problems.map((problem) => (
+                  <div
+                    key={problem.id}
+                    onClick={() => setSelectedProblem(problem)}
+                    className={`p-4 border-b ${theme.border} cursor-pointer hover:bg-white/5 ${
+                      selectedProblem.id === problem.id ? 'bg-white/10' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span className={`font-medium ${theme.foreground}`}>{problem.title}</span>
+                      <span className={`px-2 py-1 rounded text-xs ${getStatusColor(problem.status)}`}>
+                        {problem.status.replace('-', ' ')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className={`text-xs ${getDifficultyColor(problem.difficulty)}`}>
+                        {problem.difficulty.toUpperCase()}
+                      </span>
+                      <span className="text-xs text-gray-500">{problem.category}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Problem Details */}
+            <div className={`flex-1 flex flex-col ${theme.background}`}>
+              <div className="px-4 py-3 border-b ${theme.border} flex items-center justify-between">
+                <div>
+                  <h3 className={`text-lg font-bold ${theme.foreground}`}>{selectedProblem.title}</h3>
+                  <div className="flex items-center space-x-3 mt-1">
+                    <span className={`text-sm ${getDifficultyColor(selectedProblem.difficulty)}`}>
+                      {selectedProblem.difficulty.toUpperCase()}
+                    </span>
+                    <span className="text-sm text-gray-500">{selectedProblem.category}</span>
+                    <span className={`text-sm px-2 py-1 rounded ${getStatusColor(selectedProblem.status)}`}>
+                      {selectedProblem.status.replace('-', ' ')}
+                    </span>
+                  </div>
+                </div>
+                
+                <button
+                  onClick={runTests}
+                  disabled={isRunningTests}
+                  className={`px-4 py-2 rounded flex items-center space-x-2 ${
+                    isRunningTests 
+                      ? 'bg-gray-600 cursor-not-allowed' 
+                      : 'bg-green-600 hover:bg-green-700'
+                  } text-white`}
+                >
+                  {isRunningTests ? (
+                    <>
+                      <RefreshCw size={16} className="animate-spin" />
+                      <span>Running...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={16} />
+                      <span>Run Tests</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Problem Description */}
+              <div className="p-6 border-b ${theme.border}">
+                <h4 className={`font-bold mb-3 ${theme.foreground}`}>Description</h4>
+                <p className="text-gray-300 whitespace-pre-wrap">{selectedProblem.description}</p>
+              </div>
+
+              {/* Test Cases */}
+              <div className="flex-1 p-6 overflow-auto">
+                <h4 className={`font-bold mb-4 ${theme.foreground}`}>Test Cases</h4>
+                <div className="space-y-4">
+                  {selectedProblem.testCases.map((testCase, index) => (
+                    <div key={index} className={`p-4 rounded border ${theme.border}`}>
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="font-medium text-gray-300">Test Case {index + 1}</span>
+                        {testCase.passed !== undefined && (
+                          <div className={`flex items-center space-x-2 ${
+                            testCase.passed ? 'text-green-400' : 'text-red-400'
+                          }`}>
+                            {testCase.passed ? <CheckCircle size={16} /> : <X size={16} />}
+                            <span>{testCase.passed ? 'Passed' : 'Failed'}</span>
+                          </div>
+                        )}
+                      </div>
+                      
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-gray-500 block mb-1">Input</label>
+                          <div className={`p-2 rounded bg-black/30 font-mono text-sm ${theme.foreground}`}>
+                            {testCase.input}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-xs text-gray-500 block mb-1">Expected Output</label>
+                          <div className={`p-2 rounded bg-black/30 font-mono text-sm ${theme.foreground}`}>
+                            {testCase.expectedOutput}
+                          </div>
+                        </div>
+                      </div>
+                      
+                      {testCase.actualOutput && (
+                        <div className="mt-3">
+                          <label className="text-xs text-gray-500 block mb-1">Actual Output</label>
+                          <div className={`p-2 rounded bg-black/30 font-mono text-sm ${
+                            testCase.passed ? 'text-green-400' : 'text-red-400'
+                          }`}>
+                            {testCase.actualOutput}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-
-        <div ref={terminalEndRef} />
+        )}
       </div>
 
       {/* Terminal Footer */}
-      <div className="px-4 py-2 border-t border-gray-800 flex items-center justify-between text-xs text-gray-600 bg-gray-900/80">
+      <div className={`px-4 py-2 border-t ${theme.border} flex items-center justify-between text-xs text-gray-600 ${theme.background}`}>
         <div className="flex items-center space-x-4 overflow-x-auto">
-          <div className="flex items-center space-x-1">
-            <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
-            <span className="hidden sm:inline">Online</span>
+          <div className="flex items-center space-x-2">
+            <Palette size={12} className={theme.accent} />
+            <span className="hidden sm:inline">Theme: {theme.name}</span>
           </div>
           <div className="flex items-center space-x-1">
             <FolderOpen size={12} />
-            <span>{listDirectory().length} items</span>
+            <span>{activeTab?.currentDir || '~'}</span>
           </div>
           <div className="flex items-center space-x-1">
             <File size={12} />
-            <span>{commandHistory.length} commands</span>
+            <span>{commandHistory.length} logs</span>
           </div>
-          <div className="hidden md:flex items-center space-x-1">
-            <Search size={12} />
-            <span>Press Tab for suggestions</span>
+          <div className="flex items-center space-x-1">
+            <div className={`w-2 h-2 rounded-full ${activeTab?.isReady ? 'bg-green-500' : 'bg-red-500'}`} />
+            <span>{activeTab?.isReady ? 'Connected' : 'Disconnected'}</span>
           </div>
         </div>
         <div className="font-mono text-gray-500">
-          {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          {tabs.length} terminal{tabs.length !== 1 ? 's' : ''} • {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
         </div>
       </div>
     </div>
